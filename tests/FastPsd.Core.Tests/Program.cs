@@ -54,11 +54,11 @@ using (var psd = PsdFile.Open(rulesPath))
 
     bool V(VisibilityState s, string key) => s.EffectiveVisible[psd.ByKey[key].Index];
     VisibilityState R(RuleOptions? rules = null, SettingSet? set = null, IReadOnlyList<LayerOverrides>? ov = null,
-                      double vol = -1, MouthMode mouth = MouthMode.Normal) =>
+                      double vol = -1, MouthMode mouth = MouthMode.VolumePriority, Vowel vowel = Vowel.Silent) =>
         StateResolver.Resolve(new StateInput
         {
             Psd = psd, Rules = rules ?? new RuleOptions(), Settings = set, Overrides = ov ?? [],
-            VoiceVolume = vol, Mouth = mouth, Fps = 30,
+            VoiceVolume = vol, Mouth = mouth, Fps = 30, Vowel = vowel,
         });
 
     Console.WriteLine("[ルール]");
@@ -94,37 +94,162 @@ using (var psd = PsdFile.Open(rulesPath))
     Check(V(s5b, "腕/腕0") && V(s5b, "腕/腕1"), "選択がなければPSDの状態のまま");
 
     Console.WriteLine("[口パク]");
-    var lip = new SettingSet { LipSensitivity = 0.2, LipSyncs = [new LipSyncSetting { TargetKey = "口/*口A", Frames = ["口/*口A/開", "口/*口A/半", "口/*口A/閉"] }] };
+    var lip = new SettingSet { LipSensitivityPercent = 50, LipSyncs = [new LipSyncSetting { TargetKey = "口/*口A", Frames = ["口/*口A/開", "口/*口A/半", "口/*口A/閉"] }] };
     Check(V(R(set: lip, vol: -1), "口/*口A/閉"), "セリフなし → 閉");
-    Check(V(R(set: lip, vol: 0.05), "口/*口A/閉"), "0.05 → 閉（0.067未満）");
+    Check(V(R(set: lip, vol: 0.05), "口/*口A/閉"), "0.05 → 閉");
     Check(V(R(set: lip, vol: 0.1), "口/*口A/半") && !V(R(set: lip, vol: 0.1), "口/*口A/閉"), "0.1 → 半");
     Check(V(R(set: lip, vol: 0.15), "口/*口A/開"), "0.15 → 開");
     Check(V(R(set: lip, vol: 0.9), "口/*口A/開"), "感度以上 → 開");
     Check(V(R(set: lip, vol: 0.15, mouth: MouthMode.AlwaysClosed), "口/*口A/閉"), "常に閉じる");
     Check(V(R(set: lip, vol: -1, mouth: MouthMode.AlwaysOpen), "口/*口A/開"), "常に開く");
+    {
+        var tr = StateResolver.Resolve(new StateInput { Psd = psd, Settings = lip, VoiceVolume = 0.1, Fps = 30, TraceLip = true }).LipTrace;
+        Check(tr != null && tr.Count == 1 && tr[0].Active && tr[0].Open == 1 && tr[0].ShownKey == "口/*口A/半" && tr[0].FrameCount == 3, "口パクの判定内容（記録用）");
+        Check(R(set: lip, vol: 0.1).LipTrace == null, "記録しないときは判定内容を作らない");
+        var trOff = StateResolver.Resolve(new StateInput { Psd = psd, Settings = lip, VoiceVolume = 0.1, Fps = 30, TraceLip = true,
+            Overrides = [new LayerOverrides { Visible = { ["口"] = false } }] }).LipTrace;
+        Check(trOff != null && trOff.Count == 1 && !trOff[0].Active && trOff[0].Open == -1, "対象が非表示なら「止」として記録");
+    }
     var sLipB = R(set: lip, ov: [o2], vol: 0.15);
     Check(!V(sLipB, "口/*口A/開") && V(sLipB, "口/*口B"), "対象の差分が非表示なら動かない");
 
-    // 対象をフォルダではなく「開いた口」のレイヤーにした場合（ユーザーが右クリックしたのが *開く などの場合）
-    var lipOnLayer = new SettingSet { LipSensitivity = 0.2, LipSyncs = [new LipSyncSetting { TargetKey = "口/*口A/開", Frames = ["口/*口A/開", "口/*口A/半", "口/*口A/閉"] }] };
-    Check(V(R(set: lipOnLayer, vol: 0.15), "口/*口A/開"), "対象がコマの1つ: 閉じた口が表示中でも動く");
-    Check(V(R(set: lipOnLayer, vol: -1), "口/*口A/閉"), "対象がコマの1つ: セリフなし → 閉");
+    // 動く条件は「設定した差分（対象）がオンのとき」だけ。コマとして使っている差分がオンかどうかは関係ない（v0.1.5 から）
+    // 対象をフォルダではなく「開いた口」のレイヤーにした場合
+    var lipOnLayer = new SettingSet { LipSensitivityPercent = 50, LipSyncs = [new LipSyncSetting { TargetKey = "口/*口A/開", Frames = ["口/*口A/開", "口/*口A/半", "口/*口A/閉"] }] };
+    Check(!V(R(set: lipOnLayer, vol: 0.15), "口/*口A/開") && V(R(set: lipOnLayer, vol: 0.15), "口/*口A/閉"), "対象がオフ（閉じた口だけがオン）なら動かない");
+    var openOn = new LayerOverrides(); openOn.Visible["口/*口A/開"] = true;
+    Check(V(R(set: lipOnLayer, ov: [openOn], vol: 0.15), "口/*口A/開") && !V(R(set: lipOnLayer, ov: [openOn], vol: 0.15), "口/*口A/閉"), "対象（開）をオン・声あり → 開");
+    Check(V(R(set: lipOnLayer, ov: [openOn], vol: -1), "口/*口A/閉") && !V(R(set: lipOnLayer, ov: [openOn], vol: -1), "口/*口A/開"), "対象（開）をオン・声なし → 閉");
     var blinkOnLayer = new SettingSet { Blinks = [new BlinkSetting { TargetKey = "目/*通常目", Frames = ["目/*通常目", "目/*ジト目", "目/*閉じ目"], RandomInterval = false, IntervalMinSeconds = 1, FrameLength = 1 }] };
     var stB = StateResolver.Resolve(new StateInput { Psd = psd, Settings = blinkOnLayer, Fps = 30, ItemFrame = 32 });
-    Check(stB.EffectiveVisible[psd.ByKey["目/*閉じ目"].Index], "目パチ: 対象がコマの1つ（開いた目が表示中）なら動く");
+    Check(stB.EffectiveVisible[psd.ByKey["目/*閉じ目"].Index], "目パチ: 対象（開いた目）がオンなら動く");
     var stB2 = StateResolver.Resolve(new StateInput { Psd = psd, Settings = blinkOnLayer, Fps = 30, ItemFrame = 32, Overrides = [o1] });
-    Check(stB2.EffectiveVisible[psd.ByKey["目/*ジト目"].Index] && !stB2.EffectiveVisible[psd.ByKey["目/*閉じ目"].Index], "目パチ: 開いた目以外を選んでいると動かない");
+    Check(stB2.EffectiveVisible[psd.ByKey["目/*ジト目"].Index] && !stB2.EffectiveVisible[psd.ByKey["目/*閉じ目"].Index], "目パチ: 対象がオフ（ジト目を選択）なら動かない");
 
     // 平らに並んだ口（口A＝開、口B＝閉）で、口Aに口パクを設定した場合。ここでは 目/*通常目＝口A、目/*閉じ目＝口B に見立てる
-    var flat = new SettingSet { LipSensitivity = 0.2, LipSyncs = [new LipSyncSetting { TargetKey = "目/*通常目", Frames = ["目/*通常目", "目/*閉じ目"] }] };
+    var flat = new SettingSet { LipSensitivityPercent = 50, LipSyncs = [new LipSyncSetting { TargetKey = "目/*通常目", Frames = ["目/*通常目", "目/*閉じ目"] }] };
     var selB = new LayerOverrides(); selB.Select["目"] = "目/*閉じ目";
     var selA = new LayerOverrides(); selA.Select["目"] = "目/*通常目";
-    Check(V(R(set: flat, vol: 0.15), "目/*通常目"), "口A/口B: 選択なし・声あり → 口A（開）");
-    Check(V(R(set: flat, vol: -1), "目/*閉じ目"), "口A/口B: 選択なし・声なし → 口B（閉）");
-    Check(V(R(set: flat, ov: [selB], vol: 0.15), "目/*閉じ目") && !V(R(set: flat, ov: [selB], vol: 0.15), "目/*通常目"), "口Bを明示的に選ぶ → 声があっても口Bのまま");
+    Check(V(R(set: flat, vol: 0.15), "目/*通常目"), "口A/口B: 口Aがオン・声あり → 口A（開）");
+    Check(V(R(set: flat, vol: -1), "目/*閉じ目"), "口A/口B: 口Aがオン・声なし → 口B（閉）");
+    Check(V(R(set: flat, ov: [selB], vol: 0.15), "目/*閉じ目") && !V(R(set: flat, ov: [selB], vol: 0.15), "目/*通常目"), "口Bを選ぶ（口Aがオフ） → 声があっても口Bのまま");
     Check(V(R(set: flat, ov: [selA], vol: -1), "目/*閉じ目"), "口Aを選ぶ → 口パクは動く");
-    Check(V(R(set: flat, ov: [selB, selA], vol: 0.15), "目/*通常目"), "立ち絵で口B、表情で口A → 表情が優先され口パクが動く");
-    Check(V(R(set: flat, ov: [selB], vol: -1, mouth: MouthMode.AlwaysOpen), "目/*通常目"), "口Bを選んでいても「常に開く」は優先");
+    Check(V(R(set: flat, ov: [selB], vol: -1, mouth: MouthMode.AlwaysOpen), "目/*閉じ目"), "対象がオフなら「常に開く」でも動かない");
+
+    // あかね（無想りんね式）と同じ形: 「*」なしの口が並び、対象＝開き、コマ＝開き→通常
+    var noAst = new RuleOptions { Asterisk = false };
+    var closedOnly = new LayerOverrides(); closedOnly.Visible["目/*通常目"] = false; closedOnly.Visible["目/*閉じ目"] = true;
+    var bothOn = new LayerOverrides(); bothOn.Visible["目/*通常目"] = true; bothOn.Visible["目/*閉じ目"] = true;
+    bool Only(VisibilityState st, string key) => V(st, key) && !V(st, key == "目/*通常目" ? "目/*閉じ目" : "目/*通常目");
+    Check(Only(R(noAst, flat, [closedOnly], 0.15), "目/*閉じ目"), "あかね型: 通常だけオン（開きはオフ） → 口パクは動かず通常のまま");
+    Check(Only(R(noAst, flat, [bothOn], 0.15), "目/*通常目") && Only(R(noAst, flat, [bothOn], -1), "目/*閉じ目"), "あかね型: 開きもオン → 口パクが動き、口は1つだけ");
+
+    // 開き具合の計算が YMM4 標準と同じか（標準: rate = 声×10×感度/100、番号 = (int)(コマ数×(1-rate))）
+    {
+        bool sameAsStd = true;
+        foreach (var n in new[] { 2, 3, 4, 5 })
+            foreach (var sens in new[] { 11.1, 50.0, 100.0, 250.0 })
+                for (double v = -1; v <= 0.5; v += 0.0025)
+                {
+                    double rate = v == -1 ? 0 : Math.Clamp(v * 10 * sens / 100, 0, 1);
+                    int stdIndex = Math.Clamp((int)(n * (1 - rate)), 0, n - 1);
+                    if (StateResolver.LipFrameIndex(n, MouthMode.VolumePriority, v, sens) != n - 1 - stdIndex) sameAsStd = false;
+                }
+        Check(sameAsStd, "開き具合の段階が YMM4 標準の計算と一致（コマ2〜5枚・感度11.1〜250%）");
+        Check(StateResolver.LipFrameIndex(2, MouthMode.VolumePriority, 0.05, 100) == 0 && StateResolver.LipFrameIndex(2, MouthMode.VolumePriority, 0.051, 100) == 1, "感度100%・2枚: 声0.05より大きいと開く");
+    }
+
+    Console.WriteLine("[母音口パク]");
+    {
+        const string OPEN = "口/*口A/開", HALF = "口/*口A/半", CLOSE = "口/*口A/閉";
+        bool OnlyOf(VisibilityState st, string key) =>
+            new[] { OPEN, HALF, CLOSE }.All(k => V(st, k) == (k == key));
+        // 対象がフォルダ。あ＝開、い＝半、無音＝閉（う・え・おは未設定）
+        var vw = new SettingSet { VowelLipSyncs = [new VowelLipSyncSetting { TargetKey = "口/*口A", A = OPEN, I = HALF, Silent = CLOSE }] };
+        Check(OnlyOf(R(set: vw, vol: -1, vowel: Vowel.A), CLOSE), "セリフの外 → 無音の口");
+        Check(OnlyOf(R(set: vw, vol: 0.2, vowel: Vowel.A), OPEN), "あ → あの口");
+        Check(OnlyOf(R(set: vw, vol: 0.2, vowel: Vowel.I), HALF), "い → いの口");
+        Check(OnlyOf(R(set: vw, vol: 0.2, vowel: Vowel.U), CLOSE), "未設定の母音（う） → 無音の口");
+        Check(OnlyOf(R(set: vw, vol: 0.2, vowel: Vowel.Silent), CLOSE), "声があっても無音が届いたら無音の口");
+        Check(OnlyOf(R(set: vw, vol: -1, mouth: MouthMode.AlwaysOpen), OPEN), "常に開く（対象がフォルダ） → あの口");
+        Check(OnlyOf(R(set: vw, vol: 0.2, vowel: Vowel.A, mouth: MouthMode.AlwaysClosed), CLOSE), "常に閉じる → 無音の口");
+        var vwNoSilent = new SettingSet { VowelLipSyncs = [new VowelLipSyncSetting { TargetKey = "口/*口A", A = OPEN, I = HALF }] };
+        var stNs = StateResolver.Resolve(new StateInput { Psd = psd, Settings = vwNoSilent, VoiceVolume = 0.2, Vowel = Vowel.U, Fps = 30, TraceLip = true });
+        var stNsBase = R();
+        Check(new[] { OPEN, HALF, CLOSE }.All(k => V(stNs, k) == V(stNsBase, k)) && stNs.LipTrace![0].ShownKey == null,
+            "対象がフォルダ・無音も未設定 → 口を切り替えない");
+
+        // 対象がレイヤー（半）。あ＝開、無音＝閉
+        var vwLayer = new SettingSet { VowelLipSyncs = [new VowelLipSyncSetting { TargetKey = HALF, A = OPEN, Silent = CLOSE }] };
+        var halfOn = new LayerOverrides(); halfOn.Visible[HALF] = true;
+        Check(OnlyOf(R(set: vwLayer, ov: [halfOn], vol: -1, mouth: MouthMode.AlwaysOpen), HALF), "常に開く（対象がレイヤー） → 対象のレイヤー");
+        Check(OnlyOf(R(set: vwLayer, ov: [halfOn], vol: 0.2, vowel: Vowel.E), CLOSE), "対象がレイヤー: 未設定の母音 → 無音の口");
+        Check(OnlyOf(R(set: vwLayer, ov: [halfOn], vol: 0.2, vowel: Vowel.A), OPEN), "対象がレイヤー: あ → あの口");
+        Check(!V(R(set: vwLayer, vol: 0.2, vowel: Vowel.A), OPEN), "対象がオフなら動かない");
+        var vwLayerNs = new SettingSet { VowelLipSyncs = [new VowelLipSyncSetting { TargetKey = HALF, A = OPEN }] };
+        // 閉は設定に含まれないので、PSDの状態のまま（ここでは開と半だけを見る）
+        bool HalfNotOpen(VisibilityState st) => V(st, HALF) && !V(st, OPEN);
+        var halfOpenOn = new LayerOverrides(); halfOpenOn.Visible[HALF] = true; halfOpenOn.Visible[OPEN] = true;
+        Check(HalfNotOpen(R(set: vwLayerNs, ov: [halfOpenOn], vol: 0.2, vowel: Vowel.E)), "対象がレイヤー・無音も未設定 → 対象のレイヤー");
+        Check(HalfNotOpen(R(set: vwLayerNs, ov: [halfOpenOn], vol: -1)), "対象がレイヤー・無音も未設定・セリフの外 → 対象のレイヤー");
+
+        // 音量の口パクとの関係（同じ対象に両方）
+        var both = new SettingSet
+        {
+            LipSensitivityPercent = 50,
+            LipSyncs = [new LipSyncSetting { TargetKey = "口/*口A", Frames = [OPEN, HALF, CLOSE] }],
+            VowelLipSyncs = [new VowelLipSyncSetting { TargetKey = "口/*口A", A = OPEN, I = HALF, Silent = CLOSE }],
+        };
+        Check(OnlyOf(R(set: both, vol: 0.15, vowel: Vowel.I), OPEN), "両方あり・音量優先 → 音量の口パク（0.15 → 開）");
+        Check(OnlyOf(R(set: both, vol: 0.15, vowel: Vowel.I, mouth: MouthMode.VowelPriority), HALF), "両方あり・母音優先 → 母音口パク（い → 半）");
+        Check(OnlyOf(R(set: vw, vol: 0.2, vowel: Vowel.I, mouth: MouthMode.VolumePriority), HALF), "母音口パクだけ・音量優先 → 母音口パクを使う");
+        Check(OnlyOf(R(set: lip, vol: 0.15, vowel: Vowel.I, mouth: MouthMode.VowelPriority), OPEN), "音量の口パクだけ・母音優先 → 音量の口パクを使う");
+        Check(OnlyOf(R(set: both, vol: -1, mouth: MouthMode.AlwaysOpen), OPEN) && OnlyOf(R(set: both, vol: 0.2, vowel: Vowel.A, mouth: MouthMode.AlwaysClosed), CLOSE),
+            "両方あり・常に開く／常に閉じる");
+        Check(V(R(set: vw, ov: [o2], vol: 0.2, vowel: Vowel.A), "口/*口B") && !V(R(set: vw, ov: [o2], vol: 0.2, vowel: Vowel.A), OPEN), "対象が非表示なら動かない");
+
+        // 対象が違っても、使う口が重なれば同じ口として扱う（あかねで、音量の口パクの対象＝開き、母音口パクの対象＝開き大 だった場合）
+        {
+            var na = new RuleOptions { Asterisk = false };
+            var mixed = new SettingSet
+            {
+                LipSensitivityPercent = 50,
+                LipSyncs = [new LipSyncSetting { TargetKey = "目/*通常目", Frames = ["目/*通常目", "目/*閉じ目"] }],
+                VowelLipSyncs = [new VowelLipSyncSetting { TargetKey = "目/*ジト目", A = "目/*ジト目", Silent = "目/*閉じ目" }],
+            };
+            bool OnlyEye(VisibilityState st, string key) =>
+                new[] { "目/*通常目", "目/*閉じ目", "目/*ジト目" }.All(k => V(st, k) == (k == key));
+            var jitoOn = new LayerOverrides(); jitoOn.Visible["目/*ジト目"] = true; // 両方の対象をオンにする
+            Check(OnlyEye(R(na, mixed, [jitoOn], 0.15, vowel: Vowel.A), "目/*通常目"), "口が重なる・両方オン・音量優先 → 音量の口パク（開）だけ");
+            Check(OnlyEye(R(na, mixed, [jitoOn], 0.15, vowel: Vowel.A, mouth: MouthMode.VowelPriority), "目/*ジト目"), "口が重なる・両方オン・母音優先 → 母音口パク（あ）だけ");
+            Check(OnlyEye(R(na, mixed, [jitoOn], -1, mouth: MouthMode.VowelPriority), "目/*閉じ目"), "口が重なる・両方オン・母音優先・セリフの外 → 無音の口");
+            var tr = StateResolver.Resolve(new StateInput { Psd = psd, Rules = na, Settings = mixed, Overrides = [jitoOn], VoiceVolume = 0.15, Vowel = Vowel.A, Fps = 30, TraceLip = true }).LipTrace!;
+            Check(tr.Count == 2 && tr[0].Active && tr[1].Yielded && !tr[1].Active, "譲ったほうは「止（優先する口パクあり）」として記録");
+            // 片方の対象だけがオンなら、そちらを使う
+            var hideNormal = new LayerOverrides(); hideNormal.Visible["目/*通常目"] = false; hideNormal.Visible["目/*閉じ目"] = false; hideNormal.Visible["目/*ジト目"] = true;
+            Check(V(R(na, mixed, [hideNormal], 0.15, vowel: Vowel.A), "目/*ジト目"), "音量の口パクの対象がオフ・音量優先 → 母音口パクを使う");
+            Check(OnlyEye(R(na, mixed, vol: 0.15, vowel: Vowel.A, mouth: MouthMode.VowelPriority), "目/*通常目"), "母音口パクの対象がオフ・母音優先 → 音量の口パクを使う");
+        }
+
+        // 止める条件（音量の口パクと同じ）: 目/*通常目 をあ、目/*閉じ目 を無音に見立てる
+        var flatVowel = new SettingSet { VowelLipSyncs = [new VowelLipSyncSetting { TargetKey = "目/*通常目", A = "目/*通常目", Silent = "目/*閉じ目" }] };
+        Check(V(R(set: flatVowel, vol: 0.2, vowel: Vowel.A), "目/*通常目"), "平らな口: あ → あの口");
+        Check(V(R(set: flatVowel, ov: [selB], vol: 0.2, vowel: Vowel.A), "目/*閉じ目") && !V(R(set: flatVowel, ov: [selB], vol: 0.2, vowel: Vowel.A), "目/*通常目"),
+            "無音の口を選ぶ（対象がオフ） → 止まる");
+        Check(V(R(set: flatVowel, ov: [selB], vol: 0.2, vowel: Vowel.A, mouth: MouthMode.AlwaysOpen), "目/*閉じ目"), "対象がオフなら常に開くでも動かない");
+
+        // 記録用の判定内容
+        var trv = StateResolver.Resolve(new StateInput { Psd = psd, Settings = vw, VoiceVolume = 0.2, Vowel = Vowel.U, Fps = 30, TraceLip = true }).LipTrace;
+        Check(trv != null && trv.Count == 1 && trv[0].IsVowel && trv[0].Active && trv[0].VowelUsed == Vowel.Silent && trv[0].ShownKey == CLOSE,
+            "母音口パクの判定内容（未設定の母音 → 無音の欄を使った）");
+
+        // 保存
+        var oldJson = "{\"Id\":\"x\",\"Name\":\"旧\",\"LipSyncs\":[]}";
+        var oldSet = System.Text.Json.JsonSerializer.Deserialize<SettingSet>(oldJson, SettingsJson.Compact)!;
+        Check(oldSet.VowelLipSyncs.Count == 0, "母音口パクのない古い設定セットは空として読む");
+        var dup = both.DuplicateAs("複製");
+        Check(dup.VowelLipSyncs.Count == 1 && dup.VowelLipSyncs[0].I == HALF && !ReferenceEquals(dup.VowelLipSyncs[0], both.VowelLipSyncs[0]), "複製で母音口パクもコピー");
+    }
 
     Console.WriteLine("[目パチ]");
     var fixedBlink = new BlinkSetting { Frames = ["a", "b", "c"], FrameLength = 2, RandomInterval = false, IntervalMinSeconds = 1 };
@@ -160,6 +285,37 @@ using (var psd = PsdFile.Open(rulesPath))
     Check(e4.Select["腕"] == "腕/腕2" && V(s4, "腕/腕2") && !V(s4, "腕/腕0"), "スライダー2 = 上から3番目");
     Check(OverridesEditor.SelectedIndex(psd, R(set: slider, ov: [OverridesEditor.SelectIndex(new LayerOverrides(), psd, "腕", 1)]), "腕") == 1, "スライダーの番号の往復");
 
+    Console.WriteLine("[中クリック（それ1つだけ）]");
+    {
+        var noFlip = new HashSet<int>();
+        LayerOverrides? Solo(LayerOverrides cur, string key, RuleOptions? rules = null, SettingSet? set = null)
+        {
+            rules ??= new RuleOptions();
+            var st = StateResolver.Resolve(new StateInput { Psd = psd, Rules = rules, Settings = set, Overrides = [cur] });
+            return OverridesEditor.Solo(cur, psd, psd.ByKey[key], rules, set?.SliderGroups ?? [], noFlip, st.Visible);
+        }
+        bool Own(LayerOverrides o, string key, RuleOptions? rules = null, SettingSet? set = null) =>
+            StateResolver.Resolve(new StateInput { Psd = psd, Rules = rules ?? new RuleOptions(), Settings = set, Overrides = [o] }).Visible[psd.ByKey[key].Index];
+
+        var solo1 = Solo(new LayerOverrides(), "重複")!;
+        Check(Own(solo1, "重複") && !Own(solo1, "重複#1") && !Own(solo1, "目") && !Own(solo1, "口") && !Own(solo1, "腕"), "同じ階層のほかの要素（フォルダも）をオフ");
+        Check(Own(solo1, "!輪郭") && Own(solo1, "!体"), "「!」ルールがオンなら「!」の要素は表示のまま");
+        Check(Solo(solo1, "重複") == null, "すでにそれ1つだけなら何もしない");
+        var solo2 = Solo(new LayerOverrides(), "目/*ジト目")!;
+        Check(Own(solo2, "目/*ジト目") && !Own(solo2, "目/*通常目") && !Own(solo2, "目/*閉じ目") && solo2.Select.ContainsKey("目"), "「*」のグループでは選択として記録");
+        var solo3 = Solo(new LayerOverrides(), "口/*口A/半")!;
+        Check(Own(solo3, "口/*口A/半") && !Own(solo3, "口/*口A/開") && !Own(solo3, "口/*口A/閉") && Own(solo3, "口/*口A"), "フォルダの中でも同じ。親フォルダは変えない");
+        var hideMouth = new LayerOverrides(); hideMouth.Visible["口"] = false;
+        var solo4 = Solo(hideMouth, "口/*口A/開")!;
+        Check(Own(solo4, "口/*口A/開") && !Own(solo4, "口") && !V(R(ov: [solo4]), "口/*口A/開"), "親フォルダが非表示ならそのまま（見えないまま）");
+        var sl = new SettingSet { SliderGroups = ["腕"] };
+        var solo5 = Solo(new LayerOverrides(), "腕/腕2", set: sl)!;
+        Check(Own(solo5, "腕/腕2", set: sl) && !Own(solo5, "腕/腕0", set: sl) && !Own(solo5, "腕/腕1", set: sl), "スライダー化したフォルダでは、その1つを選ぶのと同じ");
+        var noBang = new RuleOptions { Exclamation = false };
+        var solo6 = Solo(new LayerOverrides(), "重複", noBang)!;
+        Check(!Own(solo6, "!輪郭", noBang), "「!」ルールがオフなら「!」の要素もオフ");
+    }
+
     Console.WriteLine("[サムネイル]");
     var big = psd.All.First(l => l.HasPixels);
     var px = psd.DecodeBgra(big);
@@ -168,6 +324,8 @@ using (var psd = PsdFile.Open(rulesPath))
     Check(th.Width == 4 && th.Height == 4 && th.Bgra[3] == 255, "縮小（8x8 → 4x4、不透明のまま）");
     var thumbDir = Path.Combine(Path.GetTempPath(), "fastpsd-thumbs-" + Guid.NewGuid().ToString("N"));
     FastPsd.Core.Thumbnails.ThumbnailCache.Directory = thumbDir;
+    var savedFallbacks = FastPsd.Core.Thumbnails.ThumbnailCache.FallbackDirectories.ToList();
+    FastPsd.Core.Thumbnails.ThumbnailCache.FallbackDirectories.Clear(); // 実際の図形側のキャッシュを読まないように
     try
     {
         var key = FastPsd.Core.Thumbnails.ThumbnailCache.ContentKey(rulesPath);
@@ -176,8 +334,119 @@ using (var psd = PsdFile.Open(rulesPath))
         var loaded = FastPsd.Core.Thumbnails.ThumbnailCache.TryLoad(key);
         Check(loaded != null && loaded.Count == built.Count && loaded.All(kv => kv.Value.Bgra.SequenceEqual(built[kv.Key].Bgra)), $"キャッシュの保存と読み込み（{built.Count}枚）");
         Check(FastPsd.Core.Thumbnails.ThumbnailCache.Clear() > 0 && FastPsd.Core.Thumbnails.ThumbnailCache.TryLoad(key) == null, "キャッシュの削除");
+
+        // 高速PSD図形のキャッシュ（同じ形式）にあれば、それを読む。図形側のファイルには書き込まない
+        var otherDir = thumbDir + "-shape";
+        FastPsd.Core.Thumbnails.ThumbnailCache.Directory = otherDir;
+        FastPsd.Core.Thumbnails.ThumbnailCache.Save(key, built);
+        var otherFile = Directory.GetFiles(otherDir).Single();
+        var stamp = File.GetLastWriteTimeUtc(otherFile);
+        var bytesBefore = File.ReadAllBytes(otherFile);
+        FastPsd.Core.Thumbnails.ThumbnailCache.Directory = thumbDir;
+        FastPsd.Core.Thumbnails.ThumbnailCache.FallbackDirectories.Add(otherDir);
+        var fromOther = FastPsd.Core.Thumbnails.ThumbnailCache.TryLoad(key);
+        Check(fromOther != null && fromOther.Count == built.Count, "図形側のキャッシュにあれば読み込む");
+        Check(File.GetLastWriteTimeUtc(otherFile) == stamp && File.ReadAllBytes(otherFile).SequenceEqual(bytesBefore), "図形側のファイルは変更しない");
+        Check(!Directory.Exists(thumbDir) || Directory.GetFiles(thumbDir).Length == 0, "図形側から読んだときは、こちらのキャッシュに書き込まない");
+        try { Directory.Delete(otherDir, true); } catch { }
     }
-    finally { try { Directory.Delete(thumbDir, true); } catch { } }
+    finally
+    {
+        try { Directory.Delete(thumbDir, true); } catch { }
+        FastPsd.Core.Thumbnails.ThumbnailCache.FallbackDirectories.Clear();
+        FastPsd.Core.Thumbnails.ThumbnailCache.FallbackDirectories.AddRange(savedFallbacks);
+    }
+
+    Console.WriteLine("[標準から取り込み]");
+    {
+        string Id(string key) { var l = psd.ByKey[key]; return l.LayerId is uint id ? $"i{id}" : $"n{l.RecordIndex}"; }
+        // 標準のパス: "\u001c名前\u001d同名の何番目か" を上から並べたもの
+        string PathOf(string key)
+        {
+            var l = psd.ByKey[key];
+            var parts = new List<string>();
+            for (var x = l; x != null; x = x.Parent)
+            {
+                var sib = x.Parent?.Children ?? psd.Roots;
+                parts.Insert(0, $"\u001c{x.Name}\u001d{sib.TakeWhile(s => s != x).Count(s => s.Name == x.Name)}");
+            }
+            return string.Concat(parts);
+        }
+        static string J(string v) => System.Text.Json.JsonSerializer.Serialize(v); // JSON の文字列（\u001c などをエスケープ）
+        var baseVis = StateResolver.Resolve(new StateInput { Psd = psd, Rules = new RuleOptions { Asterisk = false, Exclamation = false } });
+        // プリセット: 保存状態から 目/*通常目 → 目/*ジト目 に変えたもの（全部の表示要素を並べる）
+        var shownKeys = psd.All.Where(l => baseVis.Visible[l.Index]).Select(l => l.Key).Where(k => k != "目/*通常目" && k != "目/*閉じ目").Append("目/*ジト目").ToList();
+        var presetLayers = string.Join(",", shownKeys.Select(k => $"\"{Id(k)}\""));
+        var stdJson = $$"""
+        {
+          "Presets": [
+            { "Name": "ジト目", "Layers": [{{presetLayers}}] },
+            { "Name": "ジト目", "Layers": [{{presetLayers}}, "n99999"] }
+          ],
+          "MouthAnimations": [
+            { "Layers": ["n99998", "n99997"], "LayerPaths": [{{J(PathOf("口/*口A/開"))}}, {{J(PathOf("口/*口A/閉"))}}] }
+          ],
+          "MouthVowelAnimations": [
+            { "Key": "{{Id("口/*口A")}}", "A": "{{Id("口/*口A/開")}}", "I": "{{Id("口/*口A/半")}}", "Silence": "{{Id("口/*口A/閉")}}", "U": "n99999" }
+          ],
+          "EyeAnimations": [
+            { "Layers": ["{{Id("目/*通常目")}}", "{{Id("目/*閉じ目")}}"], "Offset": 0, "Interval": 0 },
+            { "Layers": ["{{Id("目/*ジト目")}}", "{{Id("目/*閉じ目")}}", "{{Id("目/*通常目")}}"], "Offset": 1.5, "Interval": 3 }
+          ]
+        }
+        """;
+        var imp = StandardImport.Import(psd, stdJson, "取り込み");
+        var ps = imp.Set.Presets;
+        Check(ps.Count == 2 && ps[0].Name == "ジト目" && ps[1].Name == "ジト目 (2)" && !ps[0].Favorite, "プリセット: 同じ名前は (2) を付ける");
+        var pst = StateResolver.Resolve(new StateInput { Psd = psd, Overrides = [ps[0].Overrides] });
+        Check(V(pst, "目/*ジト目") && !V(pst, "目/*通常目") && !V(pst, "目/*閉じ目") && ps[0].Overrides.Visible.Count == 4, $"プリセット: 保存状態との差に変換（差分{ps[0].Overrides.Visible.Count}件）");
+        // このプリセットは「!体」「!輪郭」を表示していない（保存状態で非表示）→「!」ルールがオンだと隠せないことを知らせる
+        Check(imp.HidesExclamation.Count == 2 && imp.HidesExclamation[0].Elements.Contains("!輪郭"), "「!」の要素を隠しているプリセットを知らせる");
+        Check(ps[0].ExclamationRule == false && ps[0].AsteriskRule == null, "「!」の要素を隠すプリセットは、選んだときに「!」ルールをオフにする");
+        var rt = System.Text.Json.JsonSerializer.Deserialize<Preset>(System.Text.Json.JsonSerializer.Serialize(new Preset { Name = "x" }, SettingsJson.Compact), SettingsJson.Compact)!;
+        Check(rt.ExclamationRule == null && !System.Text.Json.JsonSerializer.Serialize(new Preset { Name = "x" }, SettingsJson.Compact).Contains("Rule"), "ルールの指定がないプリセットは、ファイルに書かない");
+        Check(StandardImport.Summary(imp).Contains("「!」ルールをオフにします"), "結果の説明に、ルールを変えることを書く");
+        Check(imp.Skipped.Any(x => x.Contains("ジト目 (2)")) && imp.Skipped.Any(x => x.Contains("U の要素")), "見つからない要素は飛ばして知らせる");
+        Check(imp.Set.LipSyncs.Count == 1 && imp.Set.LipSyncs[0].TargetKey == "口/*口A/開" && imp.Set.LipSyncs[0].Frames.SequenceEqual(["口/*口A/開", "口/*口A/閉"]),
+            "口パク: パスで探す（IDが見つからなくても）。先頭がキー、並びは開→閉のまま");
+        var vw = imp.Set.VowelLipSyncs.SingleOrDefault();
+        Check(vw != null && vw.TargetKey == "口/*口A" && vw.A == "口/*口A/開" && vw.I == "口/*口A/半" && vw.Silent == "口/*口A/閉" && vw.U == "", "母音口パク: キーと各母音の口（Silence → 無音）");
+        var b0 = imp.Set.Blinks[0]; var b1 = imp.Set.Blinks[1];
+        Check(b0.TargetKey == "目/*通常目" && b0.RandomInterval && b0.IntervalMinSeconds == 5 && b0.IntervalMaxSeconds == 10 && b0.FrameLength == 9, "目パチ: 間隔0 → ランダム5〜10秒、2コマ → 1コマ9フレーム");
+        Check(!b1.RandomInterval && b1.IntervalMinSeconds == 3 && b1.FrameLength == 6, "目パチ: 間隔3秒 → 固定、3コマ → 1コマ6フレーム");
+        Check(imp.Set.LipSensitivityPercent == 100, "口パクの感度は 100%");
+        Check(StandardImport.Summary(imp).Contains("プリセット 2件 / 口パク 1件 / 母音口パク 1件 / 目パチ 2件"), "結果の説明");
+    }
+
+    Console.WriteLine("[合成の範囲]");
+    var bplan = RenderPlanner.Build(psd, R());
+    var bb = bplan.ContentBounds(psd.Width, psd.Height);
+    int el = bplan.Layers.Min(l => l.Left), er = bplan.Layers.Max(l => l.Right);
+    Check(bb.Left == el && bb.Width == er - el && bb.Height > 0, $"表示中のレイヤーを囲む範囲（{bb.Left},{bb.Top} {bb.Width}x{bb.Height}）");
+    Check(new RenderPlan().ContentBounds(64, 64).Width == 0, "描くものがなければ大きさ0");
+    var outside = new RenderPlan(); outside.Layers.Add(new PsdLayer { Left = -10, Top = -5, Right = 100, Bottom = 30 });
+    Check(outside.ContentBounds(64, 64) == (0, 0, 64, 30), "キャンバスの外は切り取る");
+
+    Console.WriteLine("[展開の SIMD]");
+    {
+        int n = 256 * 256 + 7;
+        var rr = new byte[n]; var gg = new byte[n]; var bb2 = new byte[n]; var aa = new byte[n];
+        var rnd2 = new Random(1);
+        for (int i = 0; i < n; i++) { rr[i] = (byte)(i & 255); aa[i] = (byte)((i >> 8) & 255); gg[i] = (byte)rnd2.Next(256); bb2[i] = (byte)rnd2.Next(256); }
+        foreach (bool hasA in new[] { true, false })
+        {
+            var d = new byte[n * 4];
+            PixelOps.InterleavePremultiply(rr, gg, bb2, aa, hasA, d, n);
+            bool okAll = true;
+            for (int i = 0; i < n && okAll; i++)
+            {
+                int a2 = hasA ? aa[i] : 255;
+                okAll = d[i * 4] == (byte)((bb2[i] * a2 + 127) / 255) && d[i * 4 + 1] == (byte)((gg[i] * a2 + 127) / 255)
+                     && d[i * 4 + 2] == (byte)((rr[i] * a2 + 127) / 255) && d[i * 4 + 3] == a2;
+            }
+            Check(okAll, $"全ての色×透明度の組で従来の計算と一致（透明度{(hasA ? "あり" : "なし")}）");
+        }
+    }
 
     Console.WriteLine("[設定ファイル]");
     var tmpPsd = Path.Combine(Path.GetTempPath(), $"fastpsd-test-{Guid.NewGuid():N}.psd");
@@ -191,9 +460,118 @@ using (var psd = PsdFile.Open(rulesPath))
         Check(SettingsFile.Load(tmpPsd).SettingSets.Count == 2, "ディスクに保存されている");
         File.WriteAllText(SettingsFile.PathFor(tmpPsd), """{"Version":1,"SettingSets":[{"Id":"x","Name":"old","LipSyncs":[{"TargetKey":"t","Frames":["閉","半","開"]}]}]}""");
         var migrated = SettingsFile.Load(tmpPsd);
-        Check(migrated.Version == 2 && migrated.SettingSets[0].LipSyncs[0].Frames.SequenceEqual(["開", "半", "閉"]), "旧形式（閉→開）の口パクは開→閉に並べ替えて読む");
+        Check(migrated.Version == SettingsFile.CurrentVersion && migrated.SettingSets[0].LipSyncs[0].Frames.SequenceEqual(["開", "半", "閉"]), "旧形式（閉→開）の口パクは開→閉に並べ替えて読む");
+        Check(migrated.SettingSets[0].LipSensitivityPercent == 50, "旧形式で感度がない → 旧の既定 0.2 と同じ 50%");
+        File.WriteAllText(SettingsFile.PathFor(tmpPsd), """{"Version":2,"SettingSets":[{"Id":"a","Name":"a","LipSensitivity":0.2},{"Id":"b","Name":"b","LipSensitivity":0.9}]}""");
+        var v2 = SettingsFile.Load(tmpPsd);
+        Check(v2.SettingSets[0].LipSensitivityPercent == 50 && v2.SettingSets[1].LipSensitivityPercent == 11.1, "v0.1.0 の感度を % に換算（0.2 → 50%、0.9 → 11.1%）");
+        v2.Save(tmpPsd);
+        var saved = File.ReadAllText(SettingsFile.PathFor(tmpPsd));
+        Check(!saved.Contains("\"LipSensitivity\"") && saved.Contains("LipSensitivityPercent") && SettingsFile.Load(tmpPsd).SettingSets[1].LipSensitivityPercent == 11.1, "換算後は新しい形式だけで保存し、読み直しても変わらない");
+        Check(new SettingSet().LipSensitivityPercent == 100, "新しい設定セットの感度は 100%");
+
+        // お気に入り（v0.1.4）
+        var fav = new SettingSet { Presets = [new Preset { Name = "A" }, new Preset { Name = "B" }, new Preset { Name = "C" }, new Preset { Name = "D" }] };
+        Check(string.Concat(fav.PresetsInDisplayOrder().Select(p => p.Name)) == "ABCD", "お気に入りなし → 保存した順");
+        Check(fav.ToggleFavorite("C") == true && fav.ToggleFavorite("B") == true, "お気に入りにする");
+        Check(string.Concat(fav.PresetsInDisplayOrder().Select(p => p.Name)) == "BCAD", "お気に入りが上、それぞれの中は保存した順");
+        Check(fav.ToggleFavorite("C") == false && string.Concat(fav.PresetsInDisplayOrder().Select(p => p.Name)) == "BACD", "お気に入りを外すと元の位置に戻る");
+        Check(fav.ToggleFavorite("なし") == null, "ないプリセットは何もしない");
+        Check(string.Concat(fav.Presets.Select(p => p.Name)) == "ABCD", "保存の順番そのものは変えない");
+        File.WriteAllText(SettingsFile.PathFor(tmpPsd), """{"Version":3,"SettingSets":[{"Id":"f","Name":"f","Presets":[{"Name":"old","Overrides":{"Visible":{},"Select":{}}}]}]}""");
+        var favFile = SettingsFile.Load(tmpPsd);
+        Check(!favFile.SettingSets[0].Presets[0].Favorite, "v0.1.3 以前のファイルはお気に入りなしとして読む");
+        favFile.SettingSets[0].Presets[0].Favorite = true;
+        favFile.Save(tmpPsd);
+        Check(SettingsFile.Load(tmpPsd).SettingSets[0].Presets[0].Favorite, "お気に入りはファイルに保存される");
+        Check(favFile.SettingSets[0].DuplicateAs("複製").Presets[0].Favorite, "設定セットを複製してもお気に入りは引き継ぐ");
     }
     finally { try { File.Delete(SettingsFile.PathFor(tmpPsd)); } catch { } }
+}
+
+// ---- 「:flip」ルール（rules.psd と同じフォルダの flip.psd。make_flip_psd.py で作る） ----
+var flipPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(rulesPath)) ?? ".", "flip.psd");
+if (File.Exists(flipPath))
+{
+    using var fp = PsdFile.Open(flipPath);
+    Console.WriteLine("[「:flip」ルール]");
+    VisibilityState F(FlipMode mode, bool rule = true, LayerOverrides? ov = null, SettingSet? set = null, double vol = -1) =>
+        StateResolver.Resolve(new StateInput
+        {
+            Psd = fp, Rules = new RuleOptions { Flip = rule }, Flip = mode, Settings = set,
+            Overrides = ov == null ? [] : [ov], VoiceVolume = vol, Fps = 30,
+        });
+    bool FV(VisibilityState st, string key) => st.EffectiveVisible[fp.ByKey[key].Index];
+
+    Check(FlipMap.ParseTokens("体:flipx:flipy") == ("体", true, true, false) && FlipMap.ParseTokens("a:b:flipxy") == ("a:b", false, false, true)
+          && FlipMap.ParseTokens("目") == ("目", false, false, false), "名前の末尾の読み取り");
+    var map = FlipMap.For(fp);
+    Check(map.Pairs.Count == 6 && !map.Flipped.Contains(fp.ByKey["孤立:flipx"].Index), $"対応づけ（{map.Pairs.Count}組。相手のない「孤立:flipx」は普通の要素）");
+
+    var n0 = F(FlipMode.None);
+    Check(FV(n0, "服/上") && !FV(n0, "服/上:flipx") && FV(n0, "!丸") && !FV(n0, "!丸:flipx"), "反転なし: 反転用は非表示（「!」で始まっていても）");
+    Check(FV(n0, "孤立:flipx"), "反転なし: 相手のない「:flipx」は普通に表示");
+    Check(FV(n0, "保存反転") && !FV(n0, "保存反転:flipx"), "保存時に反転用だけが表示 → 通常用に移す");
+
+    var x = F(FlipMode.X);
+    Check(!FV(x, "服/上") && FV(x, "服/上:flipx") && FV(x, "服/上:flipx/柄A") && !FV(x, "服/上:flipx/柄B"), "左右反転: フォルダを入れ替え、中身のオン・オフも写す");
+    Check(!FV(x, "!丸") && FV(x, "!丸:flipx"), "左右反転: 「!」の要素も入れ替える");
+    Check(!FV(x, "顔") && FV(x, "顔:flipx:flipy") && !FV(x, "顔:flipxy"), "左右反転: 「:flipx:flipy」を使う");
+    Check(FV(x, "保存反転:flipx") && !FV(x, "保存反転"), "左右反転: 保存時に反転用だった要素も反転用で出る");
+    Check(x.BeforeFlip != null && x.BeforeFlip[fp.ByKey["服/上"].Index] && x.Hash != n0.Hash, "入れ替えの前の状態を残す（レイヤー欄用）");
+    var y = F(FlipMode.Y);
+    Check(FV(y, "顔:flipx:flipy") && !FV(y, "顔") && FV(y, "服/上") && !FV(y, "服/上:flipx"), "上下反転: 「:flipy」のある要素だけ入れ替える");
+    var xy = F(FlipMode.XY);
+    Check(FV(xy, "顔:flipxy") && !FV(xy, "顔:flipx:flipy") && !FV(xy, "顔") && FV(xy, "服/上"), "上下左右反転: 「:flipxy」だけを使う");
+
+    var ovB = new LayerOverrides(); ovB.Visible["服/上/柄B"] = true; ovB.Visible["服/上:flipx"] = true;
+    var xb = F(FlipMode.X, ov: ovB);
+    Check(FV(xb, "服/上:flipx/柄B") && FV(xb, "服/上:flipx/柄A"), "通常用で変えた中身が反転用に写る（反転用への上書きは無視）");
+    Check(!FV(F(FlipMode.None, ov: ovB), "服/上:flipx"), "反転なしなら、反転用を上書きしても表示しない");
+    var hideUp = new LayerOverrides(); hideUp.Visible["服/上"] = false;
+    Check(!FV(F(FlipMode.X, ov: hideUp), "服/上") && !FV(F(FlipMode.X, ov: hideUp), "服/上:flipx"), "通常用が非表示なら反転用も出さない");
+
+    var off = F(FlipMode.X, rule: false);
+    Check(FV(off, "服/上") && !FV(off, "服/上:flipx") && FV(off, "!丸:flipx") && FV(off, "!丸"), "ルールがオフ: 入れ替えず、反転用も普通の要素（「!」で表示）");
+
+    // 口パクのあとで入れ替える
+    var lipSet = new SettingSet { LipSensitivityPercent = 100, LipSyncs = [new LipSyncSetting { TargetKey = "口", Frames = ["口/開", "口/閉"] }] };
+    var lx = F(FlipMode.X, set: lipSet, vol: 0.2);
+    Check(!FV(lx, "口") && FV(lx, "口:flipx") && FV(lx, "口:flipx/開") && !FV(lx, "口:flipx/閉"), "左右反転でも口パクが動く（反転用の口に写る）");
+    var lx0 = F(FlipMode.X, set: lipSet, vol: -1);
+    Check(FV(lx0, "口:flipx/閉") && !FV(lx0, "口:flipx/開"), "左右反転・声なし → 反転用の閉じた口");
+}
+
+// ---- フォルダのマスク・通過フォルダの不透明度（v0.1.11。PSDToolKit と同じ合成。make_mask_psd.py で作る mask.psd） ----
+var maskPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(rulesPath)) ?? ".", "mask.psd");
+if (File.Exists(maskPath))
+{
+    using var mp = PsdFile.Open(maskPath);
+    Console.WriteLine("[フォルダのマスク・通過フォルダの不透明度]");
+    var ms = StateResolver.Resolve(new StateInput { Psd = mp, Rules = new RuleOptions(), Overrides = [], VoiceVolume = -1, Fps = 30 });
+    var mplan = RenderPlanner.Build(mp, ms);
+    Check(mplan.Warnings.Count == 0, $"未対応の注意が出ない（{string.Join("、", mplan.Warnings)}）");
+    Check(mplan.Layers.Count(l => l.IsGroup) == 2 && mp.ByKey["A"].HasFolderMask && mp.ByKey["B"].HasFolderMask && !mp.ByKey["C"].HasFolderMask,
+          "マスクのあるフォルダ2つの画像を GPU に置く");
+    Check(mplan.ContentBounds(mp.Width, mp.Height) == (0, 0, 48, 8), "マスクは描く範囲に数えない");
+    Check(mplan.Ops.Count(o => o is PassThroughMaskOp) == 1, "マスク付きの通過フォルダは下の絵ごと1つの手順にする");
+
+    var px = CpuCompositor.ToStraightRgba(new CpuCompositor(mp).Render(mplan));
+    bool Near(int x, double r, double g, double b)
+    {
+        int i = x * 4; // 1行目で見る（どの行も同じ）
+        return Math.Abs(px[i] - r) <= 2 && Math.Abs(px[i + 1] - g) <= 2 && Math.Abs(px[i + 2] - b) <= 2 && px[i + 3] == 255;
+    }
+    double half = 128 / 255.0, gray = 128;
+    Check(Near(1, 255, 0, 0), "通常フォルダのマスク: 255 の所は中身のまま");
+    Check(Near(5, 255 * half + gray * (1 - half), gray * (1 - half), gray * (1 - half)), "通常フォルダのマスク: 128 の所は半分");
+    Check(Near(10, gray, gray, gray), "通常フォルダのマスク（外は黒）: 範囲の外は消える");
+    Check(Near(20, 0, 0, gray), "通過フォルダのマスク（外は白）: 範囲の外は中身（乗算）が効く");
+    Check(Near(30, gray, gray, gray), "通過フォルダのマスク: 0 の所は下の絵のまま");
+    double g1 = 255 * half + gray * (1 - half), rb1 = gray * (1 - half);
+    Check(Near(35, rb1, g1, rb1), "通過フォルダの不透明度: 中の要素に掛ける（緑）");
+    Check(Near(45, 255 * half + rb1 * (1 - half), 255 * half + g1 * (1 - half), 255 * half + rb1 * (1 - half)),
+          "通過フォルダの不透明度: 重なった所は、それぞれ薄くして重ねる（PSDToolKit と同じ）");
 }
 
 // ---- 合成テスト：PSD内の統合画像（Photoshopの合成結果）と比べる ----

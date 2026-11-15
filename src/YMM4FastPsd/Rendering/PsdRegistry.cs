@@ -85,6 +85,7 @@ internal static class PsdRegistry
     static void Close(PsdEntry e)
     {
         DeviceLayerCache.PurgeAll(e);
+        BakedImageCache.PurgeAll(e);
         e.Psd.Dispose();
     }
 }

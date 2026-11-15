@@ -5,6 +5,7 @@ using YukkuriMovieMaker.Plugin.Tachie;
 namespace YMM4FastPsd;
 
 /// <summary>YMM4 高速PSD立ち絵プラグイン</summary>
+[YukkuriMovieMaker.Plugin.PluginDetails(AuthorName = "Tebasaki")]
 public sealed class FastPsdTachiePlugin : ITachiePlugin
 {
     public string Name => "高速PSD立ち絵";

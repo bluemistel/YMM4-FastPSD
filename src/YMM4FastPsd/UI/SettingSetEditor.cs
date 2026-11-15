@@ -39,6 +39,7 @@ internal sealed class SettingSetEditor : UserControl, IPropertyEditorControl
         buttons.Children.Add(Btn("複製", "選んでいる設定セットをコピーして、このキャラに割り当てます", Duplicate));
         buttons.Children.Add(Btn("名前変更", "設定セットの名前を変えます", Rename));
         buttons.Children.Add(Btn("削除", "設定セットを削除します", Delete));
+        buttons.Children.Add(Btn("標準から取り込み", "YMM4 標準のPSD立ち絵の設定（PSD名-ymm.json）から、プリセット・口パク・母音口パク・目パチを取り込んで、新しい設定セットを作ります。元のファイルは変更しません", ImportStandard));
         DockPanel.SetDock(buttons, Dock.Right);
         row.Children.Add(buttons);
         _sets = new ComboBox { MinWidth = 120, ToolTip = "このキャラが使う設定セット（同じPSDの -ymmfastpsd.json に保存されます）" };
@@ -47,7 +48,8 @@ internal sealed class SettingSetEditor : UserControl, IPropertyEditorControl
         panel.Children.Add(row);
 
         var sens = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
-        var label = new TextBlock { Text = "口パクの感度", VerticalAlignment = VerticalAlignment.Center, Width = 100, ToolTip = "この音量で全開とみなします（0〜1、既定 0.2）。小さいほど口が大きく開きます。" };
+        var label = new TextBlock { Text = "口パクの感度（%）", VerticalAlignment = VerticalAlignment.Center, Width = 100,
+            ToolTip = "YMM4標準のPSD立ち絵の「口パク感度」と同じです（既定 100%）。大きいほど口が開きやすくなります。\n100% なら声の大きさ 0.1 で全開、200% なら 0.05 で全開になります。" };
         DockPanel.SetDock(label, Dock.Left);
         sens.Children.Add(label);
         _sensitivity = new TextBox { Width = 80, HorizontalAlignment = HorizontalAlignment.Left };
@@ -112,10 +114,10 @@ internal sealed class SettingSetEditor : UserControl, IPropertyEditorControl
             foreach (var s in file.SettingSets) _sets.Items.Add(new SetItem(s.Id, s.Name));
             var current = file.Find(_cp.SettingSetId);
             _sets.SelectedItem = current == null ? null : _sets.Items.Cast<SetItem>().First(i => i.Id == current.Id);
-            _sensitivity.Text = (current?.LipSensitivity ?? 0.2).ToString("0.###", CultureInfo.InvariantCulture);
+            _sensitivity.Text = (current?.LipSensitivityPercent ?? 100).ToString("0.#", CultureInfo.InvariantCulture);
             _info.Text = current == null
                 ? "設定セットがありません。口パク・目パチ・スライダー・プリセットを設定すると自動で作られます。"
-                : $"プリセット {current.Presets.Count}件 / 口パク {current.LipSyncs.Count}件 / 目パチ {current.Blinks.Count}件 / スライダー {current.SliderGroups.Count}件";
+                : $"プリセット {current.Presets.Count}件 / 口パク {current.LipSyncs.Count}件 / 母音口パク {current.VowelLipSyncs.Count}件 / 目パチ {current.Blinks.Count}件 / スライダー {current.SliderGroups.Count}件";
         }
         finally { _updating = false; }
     }
@@ -178,15 +180,56 @@ internal sealed class SettingSetEditor : UserControl, IPropertyEditorControl
         if (_cp.SettingSetId == item.Id) SetId(null);
     }
 
+    /// <summary>標準のPSD立ち絵の設定（&lt;PSD名&gt;-ymm.json）から新しい設定セットを作り、このキャラに割り当てる（v0.1.7）</summary>
+    void ImportStandard()
+    {
+        if (_cp?.FilePath is not { Length: > 0 } psdPath) return;
+        var owner = Window.GetWindow(this);
+        try
+        {
+            var json = StandardImport.PathFor(psdPath);
+            if (!System.IO.File.Exists(json))
+            {
+                var dlg = new Microsoft.Win32.OpenFileDialog
+                {
+                    Title = "標準のPSD立ち絵の設定ファイルを選んでください",
+                    InitialDirectory = System.IO.Path.GetDirectoryName(psdPath) ?? "",
+                    Filter = "標準のPSD立ち絵の設定 (*-ymm.json)|*-ymm.json|JSON ファイル (*.json)|*.json|すべてのファイル (*.*)|*.*",
+                };
+                if (dlg.ShowDialog(owner) != true) return;
+                json = dlg.FileName;
+            }
+            var defaultName = System.IO.Path.GetFileNameWithoutExtension(psdPath) + "（標準から取り込み）";
+            var name = InputDialog.Ask(this, "標準から取り込み", $"取り込み元: {System.IO.Path.GetFileName(json)}\n新しい設定セットの名前", defaultName);
+            if (string.IsNullOrEmpty(name)) return;
+
+            StandardImport.Result result;
+            var entry = YMM4FastPsd.Rendering.PsdRegistry.Acquire(psdPath);
+            try { result = StandardImport.Import(entry.Psd, System.IO.File.ReadAllText(json), name); }
+            finally { YMM4FastPsd.Rendering.PsdRegistry.Release(entry); }
+
+            SettingsStore.Update(psdPath, f => f.SettingSets.Add(result.Set));
+            SetId(result.Set.Id);
+            var summary = StandardImport.Summary(result);
+            FastPsdLog.Info($"標準から取り込み PSD={psdPath} 取り込み元={json}\n{summary}");
+            MessageBox.Show(owner, summary, "標準から取り込み - 高速PSD立ち絵");
+        }
+        catch (Exception ex)
+        {
+            FastPsdLog.Error("標準から取り込みに失敗しました", ex);
+            MessageBox.Show(owner, $"取り込みに失敗しました。\n{ex.Message}", "標準から取り込み - 高速PSD立ち絵");
+        }
+    }
+
     void SaveSensitivity()
     {
         if (_cp == null || _updating) return;
-        if (!double.TryParse(_sensitivity.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) || v <= 0 || v > 1)
+        if (!double.TryParse(_sensitivity.Text.Trim().TrimEnd('%', '％'), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) || v < 0 || v > 100000)
         {
             Refresh();
             return;
         }
-        if (Math.Abs((EditorContext.GetSet(_cp)?.LipSensitivity ?? 0.2) - v) < 1e-9) return;
-        EditorContext.UpdateSet(_cp, s => s.LipSensitivity = v);
+        if (Math.Abs((EditorContext.GetSet(_cp)?.LipSensitivityPercent ?? 100) - v) < 1e-9) return;
+        EditorContext.UpdateSet(_cp, s => s.LipSensitivityPercent = v);
     }
 }

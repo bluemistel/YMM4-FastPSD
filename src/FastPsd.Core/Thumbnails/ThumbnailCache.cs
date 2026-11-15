@@ -25,6 +25,15 @@ public static class ThumbnailCache
     public static string DefaultDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YMM4FastPsd", "Cache");
 
+    /// <summary>
+    /// 自分のキャッシュにないときに読みに行く場所（読むだけ）。
+    /// 高速PSD図形のキャッシュは同じ形式なので、図形で使ったPSDはサムネイルを作り直さずに済む。
+    /// </summary>
+    public static List<string> FallbackDirectories { get; } =
+    [
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YMM4FastPsdShape", "Cache"),
+    ];
+
     /// <summary>PSD の中身を表すキー（サイズ＋先頭と末尾 64KB のハッシュ）</summary>
     public static string ContentKey(string psdPath)
     {
@@ -48,7 +57,19 @@ public static class ThumbnailCache
     /// <summary>キャッシュから読む。なければ null。</summary>
     public static Dictionary<int, Thumbnail>? TryLoad(string key)
     {
-        var path = PathFor(key);
+        var r = TryLoadFrom(PathFor(key), touch: true);
+        if (r != null) return r;
+        foreach (var dir in FallbackDirectories)
+        {
+            if (string.Equals(Path.GetFullPath(dir), Path.GetFullPath(Directory), StringComparison.OrdinalIgnoreCase)) continue;
+            r = TryLoadFrom(Path.Combine(dir, key + ".thumbs"), touch: false); // 他のプラグインのファイルには触らない
+            if (r != null) return r;
+        }
+        return null;
+    }
+
+    static Dictionary<int, Thumbnail>? TryLoadFrom(string path, bool touch)
+    {
         if (!File.Exists(path)) return null;
         try
         {
@@ -65,7 +86,7 @@ public static class ThumbnailCache
                 var data = zr.ReadBytes(w * h * 4);
                 result[index] = new Thumbnail(w, h, data);
             }
-            File.SetLastAccessTimeUtc(path, DateTime.UtcNow);
+            if (touch) File.SetLastAccessTimeUtc(path, DateTime.UtcNow);
             return result;
         }
         catch (Exception)

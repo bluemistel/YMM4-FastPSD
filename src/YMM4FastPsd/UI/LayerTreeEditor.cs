@@ -22,6 +22,7 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
     IOverridesOwner? _owner;
     FastPsdCharacterParameter? _cp;
     PsdEntry? _entry;
+    readonly LayerPreviewPopup _preview = new();
     ThumbnailSet? _thumbs;
     readonly Dictionary<int, LayerNodeViewModel> _nodes = new();
     readonly List<LayerNodeViewModel> _roots = new();
@@ -55,8 +56,16 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
         buttons.Children.Add(SmallButton("リセット", "このアイテムで変更した内容をすべて取り消し、PSDの状態に戻します", ResetOverrides));
         DockPanel.SetDock(buttons, Dock.Right);
         presetRow.Children.Add(buttons);
-        _presetBox = new ComboBox { MinWidth = 120, ToolTip = "選ぶと、その内容がこのアイテムにコピーされます（その後も自由に変更できます）" };
+        _presetBox = new ComboBox
+        {
+            MinWidth = 120,
+            ItemTemplate = PresetTemplate(),
+            ToolTip = "選ぶと、その内容がこのアイテムにコピーされます（その後も自由に変更できます）。\n名前の左の星をクリックすると、お気に入りとして一覧の上に並びます。",
+        };
         _presetBox.SelectionChanged += (_, _) => { if (!_updatingPresetBox) Safe("プリセットの適用", ApplyPreset); };
+        // 一覧の中の星は、項目の選択より先に受け取る（選ばず・閉じずに、お気に入りだけ切り替える）
+        _presetBox.PreviewMouseLeftButtonDown += OnPresetPreviewMouseDown;
+        _presetBox.PreviewMouseLeftButtonUp += OnPresetPreviewMouseUp;
         presetRow.Children.Add(_presetBox);
         DockPanel.SetDock(presetRow, Dock.Top);
         root.Children.Add(presetRow);
@@ -80,13 +89,21 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
         _tabs.Items.Add(new TabItem { Header = "スライダー", Content = new ScrollViewer { Content = _sliderPanel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } });
         root.Children.Add(_tabs);
 
+        // ---- サムネイルの拡大表示（カーソルを合わせるとすぐ右隣に出す） ----
+        _tree.PreviewMouseMove += OnTreeMouseMove;
+        _tree.MouseLeave += (_, _) => _preview.Hide();
+        _tree.PreviewMouseWheel += (_, _) => _preview.Hide();
+        _tree.PreviewMouseDown += (_, _) => _preview.Hide();
+        _tree.PreviewMouseDown += OnTreeMiddleDown; // 中クリックで「それ1つだけ」（v0.1.8）
+        _tabs.SelectionChanged += (_, e) => { if (ReferenceEquals(e.OriginalSource, _tabs)) _preview.Hide(); };
+
         Content = root;
         // 注意: Unloaded では接続を切らない。
         // YMM4 の編集欄は、表情・ボイスアイテムがあるときなどに一時的に画面から外して付け直すことがあり、
         // そのとき SetBindings は呼び直されない。ここで切ると、表示だけ残って操作が効かなくなる。
         // 接続を切るのは ClearBindings（Detach）のときだけにし、ここでは共有イベントの購読だけを外す。
-        Loaded += (_, _) => { FastPsdLog.Info($"エディタ Loaded {FastPsdLog.Id(this)} owner={FastPsdLog.Id(_owner)}"); SubscribeShared(); QueueRefresh(); };
-        Unloaded += (_, _) => { FastPsdLog.Info($"エディタ Unloaded {FastPsdLog.Id(this)} owner={FastPsdLog.Id(_owner)}"); UnsubscribeShared(); };
+        Loaded += (_, _) => { ApplyPresetItemStyle();  FastPsdLog.Info($"エディタ Loaded {FastPsdLog.Id(this)} owner={FastPsdLog.Id(_owner)}"); SubscribeShared(); QueueRefresh(); };
+        Unloaded += (_, _) => { FastPsdLog.Info($"エディタ Unloaded {FastPsdLog.Id(this)} owner={FastPsdLog.Id(_owner)}"); _preview.Hide(); UnsubscribeShared(); };
     }
 
     Button SmallButton(string text, string tip, Action action)
@@ -128,6 +145,7 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
     /// <summary>エディタを編集対象から切り離す（YMM4 の ClearBindings から呼ばれる）</summary>
     public void Detach()
     {
+        _preview.Hide();
         if (_owner != null) FastPsdLog.Info($"エディタ切断 {FastPsdLog.Id(this)} owner={FastPsdLog.Id(_owner)}");
         if (_owner is INotifyPropertyChanged o) o.PropertyChanged -= OnOwnerChanged;
         if (_cp != null) _cp.PropertyChanged -= OnCharacterChanged;
@@ -182,6 +200,7 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
 
     void LoadPsd()
     {
+        _preview.Hide();
         if (_thumbs != null && _sharedSubscribed) _thumbs.Updated -= OnThumbsUpdated;
         _thumbs = null;
         if (_entry != null) PsdRegistry.Release(_entry);
@@ -223,6 +242,15 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
         return vm;
     }
 
+    /// <summary>カーソルの下がレイヤーのサムネイルなら拡大表示を出し、それ以外なら消す</summary>
+    void OnTreeMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (e.OriginalSource is Image img && img.DataContext is LayerNodeViewModel vm && !vm.IsGroup && _entry != null)
+            _preview.Show(img, _entry.Psd, vm.Layer, vm.Thumbnail);
+        else
+            _preview.Hide();
+    }
+
     void ApplyThumbnails()
     {
         if (_thumbs == null) return;
@@ -236,7 +264,12 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
     // 表示の更新
     // ------------------------------------------------------------------
 
-    RuleOptions Rules => new() { Asterisk = _cp?.AsteriskRule ?? true, Exclamation = _cp?.ExclamationRule ?? true };
+    /// <summary>このアイテムのルール（v0.1.6 からアイテムごと）</summary>
+    RuleOptions Rules => (_owner as ILayerOptionsOwner).GetRules();
+
+    /// <summary>相手のいる反転用の要素（「:flip」ルールがオンのときだけ）。薄く表示して操作できないようにする</summary>
+    IReadOnlySet<int> FlipCounterparts => _entry != null && Rules.Flip ? FlipMap.For(_entry.Psd).Flipped : EmptyIndexSet;
+    static readonly IReadOnlySet<int> EmptyIndexSet = new HashSet<int>();
 
     SettingSet? CurrentSet => _cp == null ? null : EditorContext.GetSet(_cp);
 
@@ -249,30 +282,55 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
 
         // ツリーには口パク・目パチを反映しない（コマが勝手に切り替わって見えないように）
         var viewSet = set == null ? null : new SettingSet { SliderGroups = set.SliderGroups };
-        var state = StateResolver.Resolve(new StateInput { Psd = psd, Rules = Rules, Settings = viewSet, Overrides = [overrides] });
+        var rules = Rules;
+        var flip = (_owner as ILayerOptionsOwner)?.Flip.ToMode() ?? FlipMode.None;
+        var state = StateResolver.Resolve(new StateInput { Psd = psd, Rules = rules, Settings = viewSet, Overrides = [overrides], Flip = flip });
+        // 通常用のチェックは入れ替えの前の状態（操作するのは通常用）、反転用は入れ替えたあとの状態を見せる
+        var flipped = FlipCounterparts;
+        var shownCheck = state.BeforeFlip ?? state.Visible;
         var touched = OverridesEditor.TouchedKeys(overrides);
         var lipTargets = set?.LipSyncs.Select(s => s.TargetKey).ToHashSet() ?? [];
         var blinkTargets = set?.Blinks.Select(s => s.TargetKey).ToHashSet() ?? [];
+        var vowelTargets = set?.VowelLipSyncs.Select(s => s.TargetKey).ToHashSet() ?? [];
         var sliders = set?.SliderGroups.ToHashSet() ?? [];
-        bool excl = Rules.Exclamation;
+        bool excl = rules.Exclamation;
 
         foreach (var l in psd.All)
         {
             if (!_nodes.TryGetValue(l.Index, out var vm)) continue;
-            vm.SetCheckedSilently(state.Visible[l.Index]);
-            vm.IsCheckEnabled = !(excl && l.Name.StartsWith('!'));
-            vm.RowOpacity = l.Parent == null || state.EffectiveVisible[l.Parent.Index] ? 1.0 : 0.45;
+            bool isFlip = flipped.Contains(l.Index) || HasFlipAncestor(l, flipped);
+            vm.SetCheckedSilently(isFlip ? state.Visible[l.Index] : shownCheck[l.Index]);
+            vm.IsCheckEnabled = !isFlip && !(excl && l.Name.StartsWith('!'));
+            vm.RowOpacity = isFlip ? 0.35 : l.Parent == null || state.EffectiveVisible[l.Parent.Index] || (state.BeforeFlip != null && IsEffective(state.BeforeFlip, l.Parent)) ? 1.0 : 0.45;
             vm.NameWeight = touched.Contains(l.Key) ? FontWeights.Bold : FontWeights.Normal;
             var badges = new List<string>();
             if (sliders.Contains(l.Key)) badges.Add("[スライダー]");
             if (lipTargets.Contains(l.Key)) badges.Add("[口パク]");
+            if (vowelTargets.Contains(l.Key)) badges.Add("[母音口パク]");
             if (blinkTargets.Contains(l.Key)) badges.Add("[目パチ]");
             vm.Badge = string.Join(" ", badges);
         }
 
         RefreshPresets(set, overrides);
         RefreshSliders(psd, set, state);
+        _planWarnings = FastPsd.Core.Compose.RenderPlanner.Build(psd, state, (_owner as ILayerOptionsOwner)?.ApplyFolderClipping ?? false).Warnings;
         UpdateStatus();
+    }
+
+    IReadOnlyList<string> _planWarnings = [];
+
+    static bool HasFlipAncestor(PsdLayer l, IReadOnlySet<int> flipped)
+    {
+        for (var p = l.Parent; p != null; p = p.Parent)
+            if (flipped.Contains(p.Index)) return true;
+        return false;
+    }
+
+    static bool IsEffective(bool[] vis, PsdLayer l)
+    {
+        for (var x = l; x != null; x = x.Parent)
+            if (!vis[x.Index]) return false;
+        return true;
     }
 
     void UpdateStatus()
@@ -282,8 +340,8 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
         if (_thumbs != null && !string.IsNullOrEmpty(_thumbs.Status)) parts.Add(_thumbs.Status);
         if (_cp != null && CurrentSet == null) parts.Add("設定セット: なし（口パク・目パチ・スライダー・プリセットを設定すると自動で作られます）");
         else if (CurrentSet is { } s) parts.Add($"設定セット: {s.Name}");
-        var warnings = _entry.Psd.Warnings;
-        if (warnings.Count > 0) parts.Add("注意: " + string.Join(" / ", warnings.Distinct().Take(3)));
+        var warnings = _planWarnings.Concat(_entry.Psd.Warnings).Distinct().ToList();
+        if (warnings.Count > 0) parts.Add("注意: " + string.Join(" / ", warnings.Take(4)) + (warnings.Count > 4 ? $" ほか{warnings.Count - 4}件" : ""));
         _status.Text = string.Join("\n", parts);
     }
 
@@ -298,12 +356,36 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
             FastPsdLog.Info($"チェックの変更を無視（編集対象なし） {vm.Layer.Key}");
             return;
         }
+        if (FlipCounterparts.Contains(vm.Layer.Index) || HasFlipAncestor(vm.Layer, FlipCounterparts)) { QueueRefresh(); return; } // 反転用は操作できない
         var sliders = CurrentSet?.SliderGroups ?? [];
         var next = OverridesEditor.SetVisible(_owner.GetOverrides(), _entry.Psd, vm.Layer, value, Rules, sliders);
         Commit(next);
     }
 
-    void Commit(LayerOverrides next)
+    /// <summary>中クリック：その要素をオンにし、同じフォルダのほかの要素をすべてオフにする（「*」に似た動き）</summary>
+    void OnTreeMiddleDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != System.Windows.Input.MouseButton.Middle) return;
+        var vm = FindNode(e.OriginalSource as DependencyObject);
+        if (vm == null || _entry == null || _owner == null) return;
+        e.Handled = true;
+        Safe("それ1つだけにする", () =>
+        {
+            var flipped = FlipCounterparts;
+            if (flipped.Contains(vm.Layer.Index) || HasFlipAncestor(vm.Layer, flipped)) return; // 反転用は操作できない
+            var set = CurrentSet;
+            var overrides = _owner.GetOverrides();
+            var rules = Rules;
+            var viewSet = set == null ? null : new SettingSet { SliderGroups = set.SliderGroups };
+            var state = StateResolver.Resolve(new StateInput { Psd = _entry.Psd, Rules = rules, Settings = viewSet, Overrides = [overrides] });
+            var next = OverridesEditor.Solo(overrides, _entry.Psd, vm.Layer, rules, set?.SliderGroups ?? [], flipped, state.Visible);
+            if (next == null) return; // すでにそれ1つだけ
+            FastPsdLog.Info($"中クリックで「{vm.Layer.Key}」だけにする");
+            Commit(next);
+        });
+    }
+
+    void Commit(LayerOverrides next, Action? alsoChange = null)
     {
         if (_owner == null)
         {
@@ -313,6 +395,7 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
         var json = next.IsEmpty ? "" : next.ToJson();
         FastPsdLog.Info($"差分を変更 owner={FastPsdLog.Id(_owner)} visible={next.Visible.Count} select={next.Select.Count} {json}");
         BeginEdit?.Invoke(this, EventArgs.Empty);
+        alsoChange?.Invoke(); // 同じ「元に戻す」の単位にまとめる
         _owner.OverridesJson = json;
         EndEdit?.Invoke(this, EventArgs.Empty);
         Refresh();
@@ -334,16 +417,20 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
         _updatingPresetBox = true;
         try
         {
-            var names = set?.Presets.Select(p => p.Name).ToList() ?? [];
-            if (!_presetBox.Items.Cast<ComboBoxItem>().Select(i => (string)i.Tag).SequenceEqual(names))
+            // お気に入りが上（お気に入り同士・それ以外同士は保存した順）
+            var entries = set?.PresetsInDisplayOrder().Select(p => new PresetListItem { Name = p.Name, Favorite = p.Favorite }).ToList() ?? [];
+            var shown = _presetBox.Items.OfType<PresetListItem>().ToList();
+            if (!shown.Select(e => (e.Name, e.Favorite)).SequenceEqual(entries.Select(e => (e.Name, e.Favorite))))
             {
+                bool wasOpen = _presetBox.IsDropDownOpen;
                 _presetBox.Items.Clear();
-                foreach (var n in names) _presetBox.Items.Add(new ComboBoxItem { Content = new TextBlock { Text = n }, Tag = n });
+                foreach (var e in entries) _presetBox.Items.Add(e);
+                if (wasOpen && !_presetBox.IsDropDownOpen) _presetBox.IsDropDownOpen = true; // 星を切り替えても一覧は開いたまま
             }
             // 今の差分と同じプリセットがあれば、それを選択表示にする
             var json = current.ToJson();
             var match = set?.Presets.FirstOrDefault(p => p.Overrides.ToJson() == json);
-            _presetBox.SelectedItem = _presetBox.Items.Cast<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == match?.Name);
+            _presetBox.SelectedItem = _presetBox.Items.OfType<PresetListItem>().FirstOrDefault(i => i.Name == match?.Name);
         }
         finally { _updatingPresetBox = false; }
     }
@@ -352,10 +439,131 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
     {
         if (SelectedPresetName is not { } name) return;
         var preset = CurrentSet?.Presets.FirstOrDefault(p => p.Name == name);
-        if (preset != null) Commit(preset.Overrides.Clone());
+        if (preset == null) return;
+        // 標準から取り込んだプリセットには、選んだときにアイテムのルールを変える指定があることがある（「!」の要素を隠すものなど）
+        Commit(preset.Overrides.Clone(), () =>
+        {
+            if (_owner is not ILayerOptionsOwner o) return;
+            if (preset.AsteriskRule is bool a && o.AsteriskRule != a) { o.AsteriskRule = a; FastPsdLog.Info($"プリセット「{preset.Name}」で「*」ルールを{(a ? "オン" : "オフ")}"); }
+            if (preset.ExclamationRule is bool e && o.ExclamationRule != e) { o.ExclamationRule = e; FastPsdLog.Info($"プリセット「{preset.Name}」で「!」ルールを{(e ? "オン" : "オフ")}"); }
+        });
     }
 
-    string? SelectedPresetName => (_presetBox.SelectedItem as ComboBoxItem)?.Tag as string;
+    string? SelectedPresetName => (_presetBox.SelectedItem as PresetListItem)?.Name;
+
+    // ---- お気に入り（v0.1.4） ----
+
+    /// <summary>星を押したときのプリセット（離したときに同じ星なら切り替える）</summary>
+    PresetListItem? _starPressed;
+
+    void OnPresetPreviewMouseDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        _starPressed = null;
+        if (FavoriteStarInList(e.OriginalSource) is not { DataContext: PresetListItem item }) return;
+        _starPressed = item;
+        e.Handled = true; // 項目の選択・一覧を閉じる動作をさせない
+    }
+
+    void OnPresetPreviewMouseUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        var pressed = _starPressed;
+        _starPressed = null;
+        if (FavoriteStarInList(e.OriginalSource) is not { DataContext: PresetListItem item }) return;
+        e.Handled = true;
+        if (pressed == null || pressed.Name != item.Name || _cp == null) return;
+        Safe("お気に入りの切り替え", () =>
+        {
+            bool? now = null;
+            EditorContext.UpdateSet(_cp, s => now = s.ToggleFavorite(item.Name));
+            FastPsdLog.Info($"プリセットのお気に入り「{item.Name}」→ {now}");
+            QueueRefresh(); // 一覧の並べ替えは、このクリックの処理が終わってから行う
+        });
+    }
+
+    /// <summary>
+    /// クリックされた要素が、一覧（ドロップダウン）の中の星なら、その星を返す。
+    /// 閉じた欄の星は表示だけなので null（ふつうに一覧を開く）。
+    /// </summary>
+    static FrameworkElement? FavoriteStarInList(object source)
+    {
+        FrameworkElement? star = null;
+        var d = source as DependencyObject;
+        while (d != null)
+        {
+            if (d is FrameworkElement fe && fe.Tag as string == FavoriteStarTag) star = fe;
+            if (d is ComboBoxItem) return star;
+            if (d is ComboBox) return null;
+            d = d is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
+        }
+        return null;
+    }
+
+    const string FavoriteStarTag = "FavoriteStar";
+    bool _presetItemStyleApplied;
+
+    /// <summary>
+    /// 一覧の項目の左の余白を、動く立ち絵の星の位置にそろえる（星の枠はその位置から始まる）。
+    /// 見た目は YMM4 のテーマの項目スタイルを引き継ぎ、左の余白だけ変える。テーマは画面に載ってから読めるので Loaded で行う。
+    /// </summary>
+    void ApplyPresetItemStyle()
+    {
+        if (_presetItemStyleApplied) return;
+        _presetItemStyleApplied = true;
+        var baseStyle = TryFindResource(typeof(ComboBoxItem)) as Style;
+        var pad = new Thickness(4, 1, 4, 1);
+        for (var st = baseStyle; st != null; st = st.BasedOn)
+        {
+            var setter = st.Setters.OfType<Setter>().FirstOrDefault(x => x.Property == PaddingProperty);
+            if (setter?.Value is Thickness t) { pad = t; break; }
+        }
+        var style = new Style(typeof(ComboBoxItem), baseStyle);
+        style.Setters.Add(new Setter(PaddingProperty, new Thickness(PresetStarLeft, pad.Top, pad.Right, pad.Bottom)));
+        _presetBox.ItemContainerStyle = style;
+    }
+
+    /// <summary>項目の左端から星の枠まで（動く立ち絵の画面〔拡大率125%〕で、項目の左端から星の見える端まで 6px）</summary>
+    const double PresetStarLeft = 4.5;
+
+    /// <summary>
+    /// プリセットの一覧の項目（閉じた欄にも同じものを使う）。
+    /// 星は 15×15 の枠に横幅 13.6 の五角の星、星の枠から名前まで 6（動く立ち絵の画面〔拡大率125%〕で、星 17px・星から次の要素まで 8px）。
+    /// 星の当たり判定は周り 4 ずつ広げる（見た目の位置は変えない）。
+    /// オン: 黄色（#FFE061 → #D7A548）、オフ: 文字の色。閉じた欄では、お気に入りでなければ星を出さない（場所は空けておく）。
+    /// </summary>
+    static DataTemplate PresetTemplate() => (DataTemplate)System.Windows.Markup.XamlReader.Parse("""
+        <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+            <StackPanel Orientation="Horizontal">
+                <Border x:Name="StarHit" Tag="FavoriteStar" Background="Transparent" Margin="-4,-4,2,-4" Padding="4" VerticalAlignment="Center">
+                    <Path x:Name="Star" Width="15" Height="15" Stretch="None" SnapsToDevicePixels="False"
+                          Data="STAR_GEOMETRY"
+                          Fill="{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}"/>
+                </Border>
+                <TextBlock Text="{Binding Name}" VerticalAlignment="Center"/>
+            </StackPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Favorite}" Value="True">
+                    <Setter TargetName="Star" Property="Fill">
+                        <Setter.Value>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop Color="#FFE061" Offset="0"/>
+                                <GradientStop Color="#D7A548" Offset="1"/>
+                            </LinearGradientBrush>
+                        </Setter.Value>
+                    </Setter>
+                </DataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Favorite}" Value="False"/>
+                        <Condition Binding="{Binding RelativeSource={RelativeSource AncestorType=ComboBoxItem}}" Value="{x:Null}"/>
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="StarHit" Property="Visibility" Value="Hidden"/>
+                </MultiDataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+        """.Replace("STAR_GEOMETRY", StarGeometry));
+
+    /// <summary>15×15 の枠に収めた横幅 13.6 の五角の星（上が頂点、内側の半径は外側の 0.42 倍）</summary>
+    const string StarGeometry = "M7.50,1.03 L9.27,5.75 L14.30,5.97 L10.36,9.11 L11.70,13.97 L7.50,11.19 L3.30,13.97 L4.64,9.11 L0.70,5.97 L5.73,5.75 Z";
 
     void SavePreset()
     {
@@ -367,8 +575,15 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
         var overrides = _owner.GetOverrides().Clone();
         EditorContext.UpdateSet(_cp, s =>
         {
+            // 上書きのときは、お気に入りの印を引き継ぐ
+            // 上書きのときは、お気に入りの印と、選んだときのルールの指定（標準から取り込んだもの）を引き継ぐ
+            var old = s.Presets.FirstOrDefault(p => p.Name == name);
             s.Presets.RemoveAll(p => p.Name == name);
-            s.Presets.Add(new Preset { Name = name, Overrides = overrides });
+            s.Presets.Add(new Preset
+            {
+                Name = name, Overrides = overrides, Favorite = old?.Favorite ?? false,
+                AsteriskRule = old?.AsteriskRule, ExclamationRule = old?.ExclamationRule,
+            });
         });
         Refresh();
     }
@@ -517,6 +732,9 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
         var blink = set?.Blinks.FirstOrDefault(s => s.TargetKey == layer.Key);
         menu.Items.Add(MenuItem(lip == null ? "口パクを設定…" : "口パクの設定を変更…", () => SetupFrames(layer, false)));
         if (lip != null) menu.Items.Add(MenuItem("口パクの設定を解除", () => EditorContext.UpdateSet(_cp, s => s.LipSyncs.RemoveAll(x => x.TargetKey == layer.Key))));
+        var vowel = set?.VowelLipSyncs.FirstOrDefault(s => s.TargetKey == layer.Key);
+        menu.Items.Add(MenuItem(vowel == null ? "母音口パクを設定…" : "母音口パクの設定を変更…", () => SetupVowel(layer)));
+        if (vowel != null) menu.Items.Add(MenuItem("母音口パクの設定を解除", () => EditorContext.UpdateSet(_cp, s => s.VowelLipSyncs.RemoveAll(x => x.TargetKey == layer.Key))));
         menu.Items.Add(MenuItem(blink == null ? "目パチを設定…" : "目パチの設定を変更…", () => SetupFrames(layer, true)));
         if (blink != null) menu.Items.Add(MenuItem("目パチの設定を解除", () => EditorContext.UpdateSet(_cp, s => s.Blinks.RemoveAll(x => x.TargetKey == layer.Key))));
     }
@@ -541,7 +759,7 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
         var lip = set?.LipSyncs.FirstOrDefault(s => s.TargetKey == target.Key);
         var bl = set?.Blinks.FirstOrDefault(s => s.TargetKey == target.Key);
         var dialog = new FrameSetupDialog(_entry.Psd, target, blink ? (bl?.Frames ?? []) : (lip?.Frames ?? []), blink, bl,
-            l => _nodes.TryGetValue(l.Index, out var vm) ? vm.Thumbnail : null)
+            ThumbOf, FlipCounterparts)
         { Owner = Window.GetWindow(this) };
         if (dialog.ShowDialog() != true) return;
         var frames = dialog.Frames;
@@ -563,6 +781,22 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
             }
         });
     }
+
+    void SetupVowel(PsdLayer target)
+    {
+        if (_cp == null || _entry == null) return;
+        var current = CurrentSet?.VowelLipSyncs.FirstOrDefault(s => s.TargetKey == target.Key);
+        var dialog = new VowelSetupDialog(_entry.Psd, target, current, ThumbOf, FlipCounterparts) { Owner = Window.GetWindow(this) };
+        if (dialog.ShowDialog() != true) return;
+        var result = dialog.Result;
+        EditorContext.UpdateSet(_cp, s =>
+        {
+            s.VowelLipSyncs.RemoveAll(x => x.TargetKey == target.Key);
+            s.VowelLipSyncs.Add(result);
+        });
+    }
+
+    ImageSource? ThumbOf(PsdLayer l) => _nodes.TryGetValue(l.Index, out var vm) ? vm.Thumbnail : null;
 
     // ------------------------------------------------------------------
 

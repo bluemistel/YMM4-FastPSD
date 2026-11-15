@@ -1,5 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!-- .NET の版などの共通設定（build/Common.props） -->
+  <Import Project="$(MSBuildThisFileDirectory)..\..\build\Common.props" />
+
   <!--
     YMM4 高速PSD立ち絵プラグイン本体。
     ビルド前に、このフォルダの1つ上（リポジトリのルート）に Directory.Build.props を置き、
@@ -7,12 +10,19 @@
     ビルドすると YMM4 の user\plugin\YMM4FastPsd にDLLがコピーされます。
   -->
   <PropertyGroup>
-    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <TargetFramework>net$(FastPsdDotNetVersion)-windows$(FastPsdWindowsSdkVersion)</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <UseWPF>true</UseWPF>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>YMM4FastPsd</AssemblyName>
+    <Version>0.1.11</Version>
+    <Product>YMM4 高速PSD立ち絵プラグイン</Product>
+    <Description>ゆっくりMovieMaker4用の高速なPSD立ち絵プラグイン</Description>
+    <Authors>Tebasaki</Authors>
+    <Copyright>Copyright (c) 2026 Tebasaki</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <RootNamespace>YMM4FastPsd</RootNamespace>
     <!-- Pdb内にソースコードのフルパスを含めない -->
     <RepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\'))</RepoRoot>
@@ -21,7 +31,7 @@
 
   <!-- WPF の SDK がない環境（Linux など）で構文チェックだけ行うための設定。通常は使いません。 -->
   <PropertyGroup Condition="'$(FastPsdCheckBuild)' == 'true'">
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net$(FastPsdDotNetVersion)-windows</TargetFramework>
     <UseWPF>false</UseWPF>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <DisableTransitiveFrameworkReferenceDownloads>true</DisableTransitiveFrameworkReferenceDownloads>

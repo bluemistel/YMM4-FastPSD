@@ -1,17 +1,44 @@
+using System.ComponentModel.DataAnnotations;
 using FastPsd.Core.Settings;
 using YukkuriMovieMaker.Commons;
+using YukkuriMovieMaker.Controls;
 using YukkuriMovieMaker.Plugin.Tachie;
 
 namespace YMM4FastPsd.Parameters;
 
 /// <summary>立ち絵アイテムに保存する設定</summary>
-public sealed class FastPsdItemParameter : TachieItemParameterBase, YMM4FastPsd.UI.IOverridesOwner
+public sealed class FastPsdItemParameter : TachieItemParameterBase, YMM4FastPsd.UI.IOverridesOwner, ILayerOptionsOwner
 {
+    [Display(Name = "反転", Description = LayerOptions.FlipDescription, Order = 1)]
+    [EnumComboBox]
+    public FlipSetting Flip { get => flip; set => Set(ref flip, value); }
+    FlipSetting flip = FlipSetting.None;
+
+    [Display(Name = "「*」ルールを適用", Description = "同じフォルダ内で名前が「*」で始まる要素は、1つだけ表示します", Order = 2)]
+    [ToggleSlider]
+    public bool AsteriskRule { get => asteriskRule; set => Set(ref asteriskRule, value); }
+    bool asteriskRule = true;
+
+    [Display(Name = "「!」ルールを適用", Description = "名前が「!」で始まる要素は、常に表示します（反転用の要素は除く）", Order = 3)]
+    [ToggleSlider]
+    public bool ExclamationRule { get => exclamationRule; set => Set(ref exclamationRule, value); }
+    bool exclamationRule = true;
+
+    [Display(Name = "「:flip」ルールを適用", Description = "名前の末尾が「:flipx」「:flipy」「:flipxy」の要素を、反転したときだけ使う反転用として扱います（PSDTool と同じ）。オフなら普通の要素です", Order = 4)]
+    [ToggleSlider]
+    public bool FlipRule { get => flipRule; set => Set(ref flipRule, value); }
+    bool flipRule = true;
+
+    [Display(Name = "フォルダのクリッピングを適用", Description = "オフ: Photoshop準拠（フォルダ自体のクリッピングを無視）\nオン: CLIP STUDIO PAINT準拠（適用）", Order = 5)]
+    [ToggleSlider]
+    public bool ApplyFolderClipping { get => applyFolderClipping; set => Set(ref applyFolderClipping, value); }
+    bool applyFolderClipping;
+
     /// <summary>
     /// レイヤーの差分（変更した部分だけ）を JSON で持つ。
     /// YMM4 がプロジェクトに保存しやすいよう、文字列にしている。編集はレイヤーツリーの画面から行う。
     /// </summary>
-    [System.ComponentModel.DataAnnotations.Display(Name = "レイヤー", Description = "レイヤーの表示・プリセット・スライダー。右クリックで口パク・目パチ・スライダー化を設定できます", Order = 10)]
+    [System.ComponentModel.DataAnnotations.Display(Name = "レイヤー", Description = "レイヤーの表示・プリセット・スライダー。中クリックでその要素だけを表示（同じフォルダのほかの要素をオフ）、右クリックで口パク・母音口パク・目パチ・スライダー化を設定できます", Order = 10)]
     [YMM4FastPsd.UI.LayerTreeEditor]
     public string OverridesJson { get => overridesJson; set => Set(ref overridesJson, value); }
     string overridesJson = "";

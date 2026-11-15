@@ -1,10 +1,9 @@
 using System.Diagnostics;
-using System.Numerics;
 using FastPsd.Core.Compose;
 using FastPsd.Core.Psd;
 using FastPsd.Core.Settings;
 using FastPsd.Core.State;
-using Vortice.Direct2D1;
+using Vortice.Direct2D1; // ITachieSource2.Output の型（ID2D1Image）だけ。Direct2D の処理は Rendering/TachieOutput にある
 using YMM4FastPsd.Parameters;
 using YMM4FastPsd.Rendering;
 using YukkuriMovieMaker.Commons;
@@ -16,15 +15,13 @@ namespace YMM4FastPsd;
 /// <summary>
 /// 立ち絵の描画。YMM4 から描画のたびに Update が呼ばれる。
 /// 表示状態の計算は軽い（1フレーム0.1ms未満）ので毎回行い、状態が変わったときだけ合成し直す。
-/// PSD とGPU上のレイヤー画像はプラグイン全体で共有しているので、このクラスが作り直されても読み直しは起きない。
+/// 合成結果は既定で1枚の画像に焼き付け、同じPSD・同じ表示状態の立ち絵と共有する（口パク・目パチで行き来する状態も使い回す）。
+/// PSD・GPU上のレイヤー画像・焼き付けた画像はプラグイン全体で持つので、このクラスが作り直されても読み直しは起きない。
 /// </summary>
 internal sealed class FastPsdTachieSource : ITachieSource2
 {
-    readonly IGraphicsDevicesAndContext _devices;
-    readonly DeviceLayerCache _layerCache;
-    readonly ID2D1Bitmap1 _empty;
-    readonly Vortice.Direct2D1.Effects.AffineTransform2D _transform;
-    readonly ID2D1Image _output;
+    /// <summary>GPU 側の出力（合成・焼き付け・中心合わせ・反転）。Vortice の呼び出しはこの中に閉じている。</summary>
+    readonly TachieOutput _out;
 
     PsdEntry? _entry;
     string? _path;
@@ -35,23 +32,27 @@ internal sealed class FastPsdTachieSource : ITachieSource2
     ulong _lastHash;
     bool _lastFolderClipping;
     long _lastSettingsVersion = -1;
-    bool _hasImage;
-    ComposeResult? _composed;
-    IReadOnlyList<PsdLayer> _pinned = [];
+    bool _lastBake;
+    /// <summary>直近に表示した反転（変わったら表示し直す）</summary>
+    FlipMode _flip;
+    /// <summary>直近の表示状態で合成済みか（何も描かない状態も含む）</summary>
+    bool _hasState;
+
+    readonly LipSyncRecorder _lipRecorder;
+
+    /// <summary>UpdateCore の結果（口パクの記録用）</summary>
+    readonly record struct CoreResult(VisibilityState? State, SettingSet? Set, MouthMode Mouth, bool Composed);
 
     /// <summary>直近の警告（未対応の機能など）。設定画面に表示する。</summary>
     public IReadOnlyList<string> Warnings { get; private set; } = [];
 
-    public ID2D1Image Output => _output;
+    public ID2D1Image Output => _out.Image;
 
     public FastPsdTachieSource(IGraphicsDevicesAndContext devices)
     {
-        _devices = devices;
-        _layerCache = DeviceLayerCache.Attach(devices.D2D.Device);
-        _empty = devices.DeviceContext.CreateEmptyBitmap();
-        _transform = new Vortice.Direct2D1.Effects.AffineTransform2D(devices.DeviceContext);
-        _transform.SetInput(0, _empty, true);
-        _output = _transform.Output; // Effect から取得した Output は必ず Dispose する
+        try { _ = FastPsdPluginSettings.Default; } catch { /* 設定を読めなくても既定値で動かす */ }
+        _out = new TachieOutput(devices);
+        _lipRecorder = new LipSyncRecorder(FastPsdLog.Id(this));
     }
 
     public void Update(TachieSourceDescription desc)
@@ -71,7 +72,84 @@ internal sealed class FastPsdTachieSource : ITachieSource2
             FastPsdLog.Info($"描画の入力が変化 source={FastPsdLog.Id(this)} character={FastPsdLog.Id(desc.Tachie?.CharacterParameter)} item={FastPsdLog.Id(desc.Tachie?.ItemParameter)} 立ち絵差分{ip?.OverridesJson.Length ?? 0}文字 声={desc.VoiceVolume:F2} " +
                 $"faces=[{string.Join(", ", allFaces.Select(f => $"レイヤー{f.Layer} {FastPsdLog.Id(f.FaceParameter)}{(f.FaceParameter is FastPsdFaceParameter fp ? $" 差分{fp.OverridesJson.Length}文字" : " ※本プラグイン以外の表情")}"))}]");
         }
-        UpdateCore(cp, ip, faces, desc.VoiceVolume, desc.ItemPosition.Frame, desc.FPS);
+        bool record = LipSyncRecorder.Enabled;
+        var r = UpdateCore(cp, ip, faces, desc.VoiceVolume, ToVowel(desc.MouthShape), desc.ItemPosition.Frame, desc.FPS, record);
+        if (record)
+        {
+            var facesText = string.Join(" ", allFaces.Select(f =>
+                $"L{f.Layer}:{f.ItemPosition.Frame}/{f.ItemDuration.Frame}:" +
+                (f.FaceParameter is FastPsdFaceParameter fp ? MouthText(fp.GetMouthMode()) : "他の立ち絵")));
+            _lipRecorder.Record(MakeRow(false, desc.ItemPosition.Frame, desc.ItemDuration.Frame, desc.FPS,
+                desc.VoiceVolume, desc.MouthShape.ToString(), facesText, r), () => Header(cp, r));
+        }
+    }
+
+    static string MouthText(MouthMode m) => m switch
+    {
+        MouthMode.AlwaysOpen => "常に開く",
+        MouthMode.AlwaysClosed => "常に閉じる",
+        MouthMode.VowelPriority => "母音優先",
+        _ => "音量優先",
+    };
+
+    /// <summary>
+    /// YMM4 の MouthShape（無音・あ・い・う・え・お）を母音に（「ん」などは無音で届く）。
+    /// YMM4 の更新で列挙型の番号がずれても困らないよう、名前（Silent/A/I/U/E/O）で対応づけた表を一度だけ作って引く（v0.1.9）。
+    /// </summary>
+    static readonly Func<YukkuriMovieMaker.Plugin.Voice.MouthShape, Vowel> ShapeToVowel =
+        Ymm4Enum.MapByName<YukkuriMovieMaker.Plugin.Voice.MouthShape, Vowel>(Vowel.Silent);
+
+    static Vowel ToVowel(YukkuriMovieMaker.Plugin.Voice.MouthShape shape) => ShapeToVowel(shape);
+
+    static string VowelText(Vowel? v) => v switch
+    {
+        Vowel.A => "あ", Vowel.I => "い", Vowel.U => "う", Vowel.E => "え", Vowel.O => "お", Vowel.Silent => "無音", _ => "対象",
+    };
+
+    static LipSyncRecorder.Row MakeRow(bool legacy, long frame, long duration, int fps, double volume, string vowel, string faces, CoreResult r)
+    {
+        var trace = r.State?.LipTrace;
+        string lip;
+        int open = -1;
+        if (r.State == null) lip = "（描画なし）";
+        else if (trace == null || trace.Count == 0) lip = "（口パクの設定なし）";
+        else
+        {
+            lip = string.Join(" ", trace.Select((t, i) =>
+                t.Active
+                    ? t.IsVowel
+                        ? $"{i}:母音 {VowelText(t.VowelUsed)}の口→{(t.ShownKey == null ? "切り替えなし" : LastName(t.ShownKey))}"
+                        : $"{i}:動 {t.Open}/{t.FrameCount - 1}→{LastName(t.ShownKey)}"
+                    : $"{i}:{(t.IsVowel ? "母音 " : "")}止{(t.Yielded ? "（同じ口に優先する口パクあり）" : "（対象がオフ）")}"));
+            open = trace.Where(t => t.Active && !t.IsVowel).Select(t => t.Open).DefaultIfEmpty(-1).Max();
+        }
+        return new LipSyncRecorder.Row(legacy, frame, duration, fps, volume, vowel, MouthText(r.Mouth), faces, lip, open,
+            r.Composed, r.State?.Hash ?? 0);
+    }
+
+    static string LastName(string? key) => key == null ? "-" : key[(key.LastIndexOf('/') + 1)..];
+
+    /// <summary>記録の先頭に書く、PSDと口パク設定の説明</summary>
+    static string Header(FastPsdCharacterParameter? cp, CoreResult r)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"PSD: {cp?.FilePath ?? "（なし）"}");
+        var set = r.Set;
+        if (set == null) { sb.AppendLine("設定セット: （なし）"); return sb.ToString(); }
+        sb.AppendLine($"設定セット: {set.Name}  口パクの感度: {set.LipSensitivityPercent}%（声の大きさ {(set.LipSensitivityPercent > 0 ? 10 / set.LipSensitivityPercent : double.PositiveInfinity):0.###} で全開）");
+        for (int i = 0; i < set.LipSyncs.Count; i++)
+        {
+            var l = set.LipSyncs[i];
+            sb.AppendLine($"口パク{i}: 対象={l.TargetKey}  コマ（開→閉）={string.Join(" | ", l.Frames)}");
+        }
+        if (set.LipSyncs.Count == 0) sb.AppendLine("口パク: （設定なし）");
+        for (int i = 0; i < set.VowelLipSyncs.Count; i++)
+        {
+            var v = set.VowelLipSyncs[i];
+            sb.AppendLine($"母音口パク{i}: 対象={v.TargetKey}  " + string.Join("  ",
+                VowelLipSyncSetting.SlotOrder.Select(s => $"{VowelText(s)}={(v.Get(s).Length > 0 ? v.Get(s) : "-")}")));
+        }
+        return sb.ToString();
     }
 
     /// <summary>旧形式の呼び出し（ITachieSource）。表情アイテムは1つだけ渡される。</summary>
@@ -80,12 +158,19 @@ internal sealed class FastPsdTachieSource : ITachieSource2
     {
         const int fps = 60;
         var faces = faceParameter is FastPsdFaceParameter fp ? new List<FastPsdFaceParameter> { fp } : [];
-        UpdateCore(characterParameter as FastPsdCharacterParameter, itemParameter as FastPsdItemParameter, faces,
-            kuchipaku, YukkuriMovieMaker.Commons.FrameTime.TimeToFrame(tachieTime, fps), fps);
+        var cp = characterParameter as FastPsdCharacterParameter;
+        long frame = YukkuriMovieMaker.Commons.FrameTime.TimeToFrame(tachieTime, fps);
+        bool record = LipSyncRecorder.Enabled;
+        var r = UpdateCore(cp, itemParameter as FastPsdItemParameter, faces, kuchipaku, Vowel.Silent, frame, fps, record);
+        if (record)
+            _lipRecorder.Record(MakeRow(true, frame, YukkuriMovieMaker.Commons.FrameTime.TimeToFrame(tachieLength, fps), fps, kuchipaku, "-",
+                faceParameter is FastPsdFaceParameter f
+                    ? $"位置{YukkuriMovieMaker.Commons.FrameTime.TimeToFrame(faceTime, fps)}/{YukkuriMovieMaker.Commons.FrameTime.TimeToFrame(faceLength, fps)}:{MouthText(f.GetMouthMode())}"
+                    : "-", r), () => Header(cp, r));
     }
 
-    void UpdateCore(FastPsdCharacterParameter? cp, FastPsdItemParameter? ip, List<FastPsdFaceParameter> faces,
-        double voiceVolume, long itemFrame, int fps)
+    CoreResult UpdateCore(FastPsdCharacterParameter? cp, FastPsdItemParameter? ip, List<FastPsdFaceParameter> faces,
+        double voiceVolume, Vowel vowel, long itemFrame, int fps, bool traceLip)
     {
         var path = cp?.FilePath;
         if (string.IsNullOrEmpty(path))
@@ -93,7 +178,7 @@ internal sealed class FastPsdTachieSource : ITachieSource2
             ShowEmpty();
             ReleaseEntry();
             _path = null;
-            return;
+            return default;
         }
 
         // ---- PSD の取得（変わったときだけ） ----
@@ -101,7 +186,7 @@ internal sealed class FastPsdTachieSource : ITachieSource2
         {
             // 読めなかったPSDは毎フレーム開き直さない（1秒に1回まで）
             if (_entry == null && path == _path && _loadError != null && Environment.TickCount64 - _lastLoadAttempt < 1000)
-                return;
+                return default;
             ReleaseEntry();
             _path = path;
             _lastLoadAttempt = Environment.TickCount64;
@@ -116,7 +201,7 @@ internal sealed class FastPsdTachieSource : ITachieSource2
                 Warnings = [$"PSDを開けませんでした: {ex.Message}"];
                 FastPsdLog.Error($"PSDを開けませんでした: {path}", ex);
                 ShowEmpty();
-                return;
+                return default;
             }
         }
         var psd = _entry!.Psd;
@@ -124,77 +209,104 @@ internal sealed class FastPsdTachieSource : ITachieSource2
         // ---- 表示状態の計算 ----
         var (settingsFile, settingsVersion) = SettingsStore.Get(path);
         var set = settingsFile.Find(cp!.SettingSetId);
-        var overrides = new List<LayerOverrides>(faces.Count + 1);
-        if (ip != null) overrides.Add(ip.GetOverrides());
-        var mouth = MouthMode.Normal;
-        foreach (var f in faces)
+        // 表情・ボイスアイテムがあるときは、レイヤーを変更した（差分のある）アイテムのうち一番上（レイヤー番号が大きい）のものだけを使い、
+        // 立ち絵アイテムの差分は使わない（PSDの保存状態＋そのアイテムの差分。そのアイテムのレイヤー欄の表示と同じになる）。
+        // レイヤーを変更していない表情・ボイスアイテム（ふつうのボイスアイテムなど）は、レイヤーについてはないものとして扱う
+        // （標準のPSD立ち絵で、表情の「有効」をオンにしていないときと同じ）。
+        // 「口パク」の指定は、レイヤーを使うアイテムのものに従う（レイヤー側を優先）。
+        // レイヤーを変更した表情・ボイスアイテムがないときは、既定（音量優先）以外を選んだ一番上のアイテムに従う。
+        // ルール（「*」「!」「:flip」・フォルダのクリッピング）も、レイヤーを使うアイテムのものに従う。
+        // 「反転」はレイヤーを使うアイテムのもの。レイヤーを変更した表情・ボイスアイテムがないときは、
+        // 「なし」以外を選んだ一番手前の表情・ボイスアイテム、それもなければ立ち絵アイテム。
+        var overrides = new List<LayerOverrides>(1);
+        var mouth = MouthMode.VolumePriority;
+        var modeOnly = MouthMode.VolumePriority;
+        FlipSetting? flipOnly = null;
+        FastPsdFaceParameter? layerFace = null;
+        foreach (var f in faces) // レイヤー番号の小さい順
         {
-            overrides.Add(f.GetOverrides());
             var m = f.GetMouthMode();
-            if (m != MouthMode.Normal) mouth = m; // レイヤー番号の大きいアイテムが勝つ
+            if (!f.GetOverrides().IsEmpty) layerFace = f;
+            if (m != MouthMode.VolumePriority) modeOnly = m;
+            if (f.Flip != FlipSetting.None) flipOnly = f.Flip;
         }
-
+        bool usesBase = false;
+        ILayerOptionsOwner? optionsOwner;
+        FlipSetting flipSetting;
+        if (layerFace != null)
+        {
+            overrides.Add(layerFace.GetOverrides());
+            mouth = layerFace.GetMouthMode();
+            optionsOwner = layerFace;
+            flipSetting = layerFace.Flip;
+        }
+        else
+        {
+            if (ip != null)
+            {
+                overrides.Add(ip.GetOverrides());
+                usesBase = true;
+            }
+            mouth = modeOnly;
+            optionsOwner = ip;
+            flipSetting = flipOnly ?? ip?.Flip ?? FlipSetting.None;
+        }
+        var flip = flipSetting.ToMode();
         var state = StateResolver.Resolve(new StateInput
         {
             Psd = psd,
-            Rules = new RuleOptions { Asterisk = cp.AsteriskRule, Exclamation = cp.ExclamationRule },
+            Rules = optionsOwner.GetRules(),
+            Flip = flip,
             Settings = set,
             Overrides = overrides,
             Mouth = mouth,
             VoiceVolume = voiceVolume,
+            Vowel = vowel,
             ItemFrame = itemFrame,
             Fps = fps,
             BlinkSeed = ip?.BlinkSeed ?? 0,
+            TraceLip = traceLip,
         });
 
-        if (_hasImage && state.Hash == _lastHash && cp.ApplyFolderClipping == _lastFolderClipping && settingsVersion == _lastSettingsVersion)
-            return; // 見た目が変わらないので何もしない
+        bool clipping = optionsOwner?.ApplyFolderClipping ?? false;
+        bool bake = FastPsdPluginSettings.Bake;
+        if (_hasState && state.Hash == _lastHash && clipping == _lastFolderClipping && settingsVersion == _lastSettingsVersion && bake == _lastBake && flip == _flip)
+            return new CoreResult(state, set, mouth, false); // 見た目が変わらないので何もしない
 
         // ---- 合成し直す ----
+        _flip = flip;
+        var sw = Stopwatch.StartNew();
+        RenderPlan? plan = null;
+        string how;
         try
         {
-            var plan = RenderPlanner.Build(psd, state, cp.ApplyFolderClipping);
-            var bitmaps = _layerCache.Pin(_devices.DeviceContext, _entry, plan.Layers, out var stats);
-            var composed = D2DCompositor.Compose(_devices.DeviceContext, plan, bitmaps);
-
-            _transform.SetInput(0, composed.Image, true);
-            _transform.TransformMatrix = Matrix3x2.CreateTranslation(-psd.Width / 2f, -psd.Height / 2f);
-
-            // 古い合成結果と「使用中」を解除（新しいものを設定した後で）
-            _composed?.Dispose();
-            _composed = composed;
-            _layerCache.Unpin(_entry, _pinned);
-            _pinned = plan.Layers;
-
-            _lastHash = state.Hash;
-            _lastFolderClipping = cp.ApplyFolderClipping;
-            _lastSettingsVersion = settingsVersion;
-            _hasImage = true;
+            plan = RenderPlanner.Build(psd, state, clipping);
+            how = _out.Show(_entry!, plan, state.Hash, clipping, bake, flip);
             Warnings = plan.Warnings.Concat(psd.Warnings).ToList();
-            FastPsdLog.Info($"合成し直し source={FastPsdLog.Id(this)} 上書き{overrides.Count}件(表情{faces.Count}) 描画{plan.Layers.Count}枚 " +
-                $"新規読込{stats.Loaded}枚 {stats.LoadedBytes / 1048576.0:F1}MB {stats.Elapsed.TotalMilliseconds:F0}ms 状態={state.Hash:X}");
         }
         catch (Exception ex)
         {
+            // 失敗した状態のまま毎フレーム合成し直さないよう、状態は記録する（表示を変えるか、PSDが更新されたら再挑戦）
             Warnings = [$"描画に失敗しました: {ex.Message}"];
             FastPsdLog.Error("描画に失敗しました", ex);
+            ShowEmpty();
+            how = "失敗";
         }
+        _lastHash = state.Hash;
+        _lastFolderClipping = clipping;
+        _lastSettingsVersion = settingsVersion;
+        _lastBake = bake;
+        _hasState = true;
+        FastPsdLog.Info($"合成し直し source={FastPsdLog.Id(this)} {how} {(usesBase ? "立ち絵アイテムの差分" : layerFace != null ? $"表情・ボイスの差分（{faces.Count}件中、差分のある一番上）" : "差分なし")}{(flip != FlipMode.None ? $" 反転={flip}" : "")} 描画{plan?.Layers.Count ?? 0}枚 " +
+            $"合計{sw.Elapsed.TotalMilliseconds:F1}ms 状態={state.Hash:X}");
+        return new CoreResult(state, set, mouth, how != "失敗");
     }
 
-    void ShowEmpty()
-    {
-        if (!_hasImage && _composed == null) return;
-        _transform.SetInput(0, _empty, true);
-        _transform.TransformMatrix = Matrix3x2.Identity;
-        _composed?.Dispose();
-        _composed = null;
-        if (_entry != null) _layerCache.Unpin(_entry, _pinned);
-        _pinned = [];
-        _hasImage = false;
-    }
+    void ShowEmpty() => _out.ShowEmpty();
 
     void ReleaseEntry()
     {
+        _hasState = false;
         if (_entry == null) return;
         ShowEmpty();
         PsdRegistry.Release(_entry);
@@ -203,18 +315,12 @@ internal sealed class FastPsdTachieSource : ITachieSource2
 
     public void Dispose()
     {
-        _transform.SetInput(0, null, true); // Effect の Input は必ず null に戻す
-        _composed?.Dispose();
-        _composed = null;
+        _lipRecorder.Dispose(); // 記録途中のものを書き出す
+        _out.Dispose(); // 表示中の画像を返してから PSD を返す
         if (_entry != null)
         {
-            _layerCache.Unpin(_entry, _pinned);
             PsdRegistry.Release(_entry);
             _entry = null;
         }
-        _layerCache.Detach();
-        _output.Dispose();
-        _transform.Dispose();
-        _empty.Dispose();
     }
 }

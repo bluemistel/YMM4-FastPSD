@@ -17,23 +17,11 @@ public sealed class FastPsdCharacterParameter : TachieCharacterParameterBase, IF
     public string? FilePath { get => filePath; set => Set(ref filePath, value); }
     string? filePath;
 
-    [Display(Name = "「*」ルールを適用", Description = "同じフォルダ内で名前が「*」で始まる要素は、1つだけ表示します", Order = 10)]
-    [ToggleSlider]
-    public bool AsteriskRule { get => asteriskRule; set => Set(ref asteriskRule, value); }
-    bool asteriskRule = true;
-
-    [Display(Name = "「!」ルールを適用", Description = "名前が「!」で始まる要素は、常に表示します", Order = 11)]
-    [ToggleSlider]
-    public bool ExclamationRule { get => exclamationRule; set => Set(ref exclamationRule, value); }
-    bool exclamationRule = true;
-
-    [Display(Name = "フォルダのクリッピングを適用", Description = "オフ: Photoshop準拠（フォルダ自体のクリッピングを無視）\nオン: CLIP STUDIO PAINT準拠（適用）", Order = 12)]
-    [ToggleSlider]
-    public bool ApplyFolderClipping { get => applyFolderClipping; set => Set(ref applyFolderClipping, value); }
-    bool applyFolderClipping;
+    // 「*」「!」ルールとフォルダのクリッピングは、v0.1.6 からアイテムごとの設定（ILayerOptionsOwner）。
+    // 古いプロジェクトに残っている値は読まずに捨てる（引き継がない仕様）。
 
     /// <summary>このキャラが使う設定セット（-ymmfastpsd.json の中）のID</summary>
-    [Display(Name = "設定セット", Description = "プリセット・口パク・目パチ・スライダー化の設定（キャラごと）", Order = 20)]
+    [Display(Name = "設定セット", Description = "プリセット・口パク・母音口パク・目パチ・スライダー化の設定（キャラごと）", Order = 20)]
     [YMM4FastPsd.UI.SettingSetEditor]
     public string? SettingSetId { get => settingSetId; set => Set(ref settingSetId, value); }
     string? settingSetId;

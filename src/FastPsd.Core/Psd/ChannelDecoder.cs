@@ -52,25 +52,32 @@ public static class ChannelDecoder
         }
     }
 
-    static void PackBits(ReadOnlySpan<byte> src, Span<byte> dst)
+    /// <summary>PackBits の展開。ポインタで直接読み書きする（範囲外は読み書きしない）。</summary>
+    static unsafe void PackBits(ReadOnlySpan<byte> src, Span<byte> dst)
     {
-        int i = 0, o = 0;
-        while (i < src.Length && o < dst.Length)
+        fixed (byte* ps = src, pd = dst)
         {
-            int n = (sbyte)src[i++];
-            if (n >= 0)
+            byte* s = ps, se = ps + src.Length;
+            byte* d = pd, de = pd + dst.Length;
+            while (s < se && d < de)
             {
-                int cnt = Math.Min(n + 1, Math.Min(src.Length - i, dst.Length - o));
-                src.Slice(i, cnt).CopyTo(dst.Slice(o, cnt));
-                i += n + 1;
-                o += cnt;
-            }
-            else if (n != -128)
-            {
-                if (i >= src.Length) break;
-                int cnt = Math.Min(1 - n, dst.Length - o);
-                dst.Slice(o, cnt).Fill(src[i++]);
-                o += cnt;
+                int n = (sbyte)*s++;
+                if (n >= 0)
+                {
+                    long cnt = Math.Min(n + 1, Math.Min(se - s, de - d));
+                    Buffer.MemoryCopy(s, d, cnt, cnt);
+                    s += n + 1;
+                    d += cnt;
+                }
+                else if (n != -128)
+                {
+                    if (s >= se) break;
+                    long cnt = Math.Min(1 - n, de - d);
+                    byte v = *s++;
+                    if (cnt <= 8) { for (long k = 0; k < cnt; k++) d[k] = v; }
+                    else System.Runtime.CompilerServices.Unsafe.InitBlockUnaligned(d, v, (uint)cnt);
+                    d += cnt;
+                }
             }
         }
     }

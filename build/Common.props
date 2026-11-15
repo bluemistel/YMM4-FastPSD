@@ -1,0 +1,17 @@
+<Project>
+  <!--
+    全プロジェクト（YMM4FastPsd・FastPsd.Core・テスト）で共通の設定。リポジトリに入れる。
+    各自の YMM4 の場所は、これとは別の Directory.Build.props（リポジトリには入れない）に書く。
+  -->
+  <PropertyGroup>
+    <!--
+      .NET の版。YMM4 本体が使う版に合わせる（YMM4 v4.57 は .NET 10）。
+      YMM4 が .NET 11 に移ったら、ここを 11.0 に書き換えるだけでよい。
+      試しに別の版でビルドするときは -p:FastPsdDotNetVersion=11.0 のように指定できる（コマンドラインの指定が優先される）。
+      注意: 11.0 でビルドした DLL は、.NET 10 の YMM4 では動かない。
+    -->
+    <FastPsdDotNetVersion Condition="'$(FastPsdDotNetVersion)' == ''">10.0</FastPsdDotNetVersion>
+    <!-- Windows SDK の版（プラグイン本体の通常のビルドだけで使う） -->
+    <FastPsdWindowsSdkVersion Condition="'$(FastPsdWindowsSdkVersion)' == ''">10.0.19041.0</FastPsdWindowsSdkVersion>
+  </PropertyGroup>
+</Project>
