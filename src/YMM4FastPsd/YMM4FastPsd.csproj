@@ -1,0 +1,59 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    YMM4 高速PSD立ち絵プラグイン本体。
+    ビルド前に、このフォルダの1つ上（リポジトリのルート）に Directory.Build.props を置き、
+    YMM4DirPath に YukkuriMovieMaker.exe のあるフォルダを書いてください（Directory.Build.props.sample 参照）。
+    ビルドすると YMM4 の user\plugin\YMM4FastPsd にDLLがコピーされます。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <UseWPF>true</UseWPF>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>YMM4FastPsd</AssemblyName>
+    <RootNamespace>YMM4FastPsd</RootNamespace>
+    <!-- Pdb内にソースコードのフルパスを含めない -->
+    <RepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\'))</RepoRoot>
+    <PathMap>$(RepoRoot)=.</PathMap>
+  </PropertyGroup>
+
+  <!-- WPF の SDK がない環境（Linux など）で構文チェックだけ行うための設定。通常は使いません。 -->
+  <PropertyGroup Condition="'$(FastPsdCheckBuild)' == 'true'">
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>false</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <DisableTransitiveFrameworkReferenceDownloads>true</DisableTransitiveFrameworkReferenceDownloads>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(FastPsdCheckBuild)' == 'true'">
+    <Reference Include="PresentationCore"><HintPath>$(YMM4DirPath)PresentationCore.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="PresentationFramework"><HintPath>$(YMM4DirPath)PresentationFramework.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="WindowsBase"><HintPath>$(YMM4DirPath)WindowsBase.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="System.Xaml"><HintPath>$(YMM4DirPath)System.Xaml.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <!-- YMM4 に依存しない部分のソースを取り込む（配布するDLLを1つにするため） -->
+  <ItemGroup>
+    <Compile Include="..\FastPsd.Core\**\*.cs" Exclude="..\FastPsd.Core\obj\**;..\FastPsd.Core\bin\**" Link="Core\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="YukkuriMovieMaker.Plugin"><HintPath>$(YMM4DirPath)YukkuriMovieMaker.Plugin.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="YukkuriMovieMaker.Controls"><HintPath>$(YMM4DirPath)YukkuriMovieMaker.Controls.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="YukkuriMovieMaker.Settings"><HintPath>$(YMM4DirPath)YukkuriMovieMaker.Settings.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="SharpGen.Runtime"><HintPath>$(YMM4DirPath)SharpGen.Runtime.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="SharpGen.Runtime.COM"><HintPath>$(YMM4DirPath)SharpGen.Runtime.COM.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Vortice.Direct2D1"><HintPath>$(YMM4DirPath)Vortice.Direct2D1.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Vortice.DirectX"><HintPath>$(YMM4DirPath)Vortice.DirectX.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Vortice.DXGI"><HintPath>$(YMM4DirPath)Vortice.DXGI.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Vortice.Mathematics"><HintPath>$(YMM4DirPath)Vortice.Mathematics.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <!-- ビルド後に YMM4 のプラグインフォルダへコピーする（Windows のみ） -->
+  <Target Name="CopyToYmm4" AfterTargets="Build" Condition="'$(OS)' == 'Windows_NT' And '$(FastPsdCheckBuild)' != 'true' And Exists('$(YMM4DirPath)YukkuriMovieMaker.exe')">
+    <MakeDir Directories="$(YMM4DirPath)user\plugin\YMM4FastPsd" />
+    <Copy SourceFiles="$(TargetPath);$(TargetDir)$(TargetName).pdb" DestinationFolder="$(YMM4DirPath)user\plugin\YMM4FastPsd" SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>
