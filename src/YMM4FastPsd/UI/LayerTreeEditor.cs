@@ -517,12 +517,16 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
             if (setter?.Value is Thickness t) { pad = t; break; }
         }
         var style = new Style(typeof(ComboBoxItem), baseStyle);
-        style.Setters.Add(new Setter(PaddingProperty, new Thickness(PresetStarLeft, pad.Top, pad.Right, pad.Bottom)));
+        // 項目の高さは上下に 3 ずつ足して 6 高くする（v1.1.0。ユーザーの依頼。星と名前は上下の中央のまま）
+        style.Setters.Add(new Setter(PaddingProperty, new Thickness(PresetStarLeft, pad.Top + PresetItemExtraHeight / 2, pad.Right, pad.Bottom + PresetItemExtraHeight / 2)));
         _presetBox.ItemContainerStyle = style;
     }
 
     /// <summary>項目の左端から星の枠まで（動く立ち絵の画面〔拡大率125%〕で、項目の左端から星の見える端まで 6px）</summary>
     const double PresetStarLeft = 4.5;
+
+    /// <summary>一覧の項目を、テーマの高さより高くする量（v1.1.0）</summary>
+    const double PresetItemExtraHeight = 6;
 
     /// <summary>
     /// プリセットの一覧の項目（閉じた欄にも同じものを使う）。
@@ -652,10 +656,15 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
     {
         readonly string _groupKey;
         readonly Slider _slider;
+        readonly TextBox _indexBox;
         readonly TextBlock _valueText;
         readonly CheckBox _visible;
         readonly TextBlock _title;
         bool _updating;
+        /// <summary>番号の欄を入力中（まだ反映していない）。この間は表示を書き換えない</summary>
+        bool _typing;
+        int _current = -1;
+        int _max;
         public event Action<int>? ValueCommitted;
         public event Action<bool>? VisibilityToggled;
 
@@ -672,12 +681,76 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
             _title = new TextBlock { Text = name, Width = 120, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = name };
             DockPanel.SetDock(_title, Dock.Left);
             Children.Add(_title);
-            _valueText = new TextBlock { Width = 150, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
+            _valueText = new TextBlock { Width = 120, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
             DockPanel.SetDock(_valueText, Dock.Right);
             Children.Add(_valueText);
+            // 番号の入力欄（v1.1.0）。上から 0, 1, 2…。Enter か欄から離れたときに反映し、範囲の外は近い端にそろえる。
+            // 数字以外が入っているときは枠を赤くするだけ（ダイアログは出さない）。Esc で今の番号に戻す。
+            _indexBox = new TextBox
+            {
+                Width = 36, VerticalAlignment = VerticalAlignment.Center, HorizontalContentAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(6, 0, 0, 0), ToolTip = "番号（上から 0, 1, 2…）を入れて Enter で切り替えます",
+            };
+            _indexBox.TextChanged += (_, _) =>
+            {
+                if (_updating) return;
+                _typing = true;
+                ShowValid(IsValidOrEmpty(_indexBox.Text));
+            };
+            _indexBox.KeyDown += (_, e) =>
+            {
+                if (e.Key == System.Windows.Input.Key.Enter) { CommitIndexBox(); e.Handled = true; }
+                else if (e.Key == System.Windows.Input.Key.Escape) { _typing = false; ShowIndex(); e.Handled = true; }
+            };
+            _indexBox.LostKeyboardFocus += (_, _) => CommitIndexBox();
+            DockPanel.SetDock(_indexBox, Dock.Right);
+            Children.Add(_indexBox);
             _slider = new Slider { Minimum = 0, TickFrequency = 1, IsSnapToTickEnabled = true, SmallChange = 1, LargeChange = 1, VerticalAlignment = VerticalAlignment.Center };
             _slider.ValueChanged += (_, e) => { if (!_updating) ValueCommitted?.Invoke((int)Math.Round(e.NewValue)); };
             Children.Add(_slider);
+        }
+
+        /// <summary>全角の数字も受け付ける（日本語入力のまま打っても使えるように）</summary>
+        static string Normalize(string text) => text.Normalize(System.Text.NormalizationForm.FormKC).Trim();
+
+        static bool IsValidOrEmpty(string text)
+        {
+            var t = Normalize(text);
+            return t.Length == 0 || int.TryParse(t, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out _);
+        }
+
+        void ShowValid(bool valid)
+        {
+            if (valid) _indexBox.ClearValue(Control.BorderBrushProperty);
+            else _indexBox.BorderBrush = System.Windows.Media.Brushes.Red;
+        }
+
+        void CommitIndexBox()
+        {
+            if (!_typing) return;
+            var t = Normalize(_indexBox.Text);
+            if (t.Length == 0) { _typing = false; ShowIndex(); return; } // 空なら今の番号に戻す
+            if (!int.TryParse(t, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out var n))
+            {
+                ShowValid(false); // 赤い枠のまま。反映しない
+                return;
+            }
+            _typing = false;
+            n = Math.Clamp(n, 0, _max);
+            ShowIndex(n);
+            if (n != _current) ValueCommitted?.Invoke(n);
+        }
+
+        void ShowIndex(int? index = null)
+        {
+            _updating = true;
+            try
+            {
+                int i = index ?? _current;
+                _indexBox.Text = i >= 0 ? i.ToString(System.Globalization.CultureInfo.InvariantCulture) : "";
+                ShowValid(true);
+            }
+            finally { _updating = false; }
         }
 
         public void Update(PsdFile psd, VisibilityState state, RuleOptions rules)
@@ -685,10 +758,12 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
             var group = _groupKey.Length == 0 ? null : psd.ByKey[_groupKey];
             var children = group?.Children ?? psd.Roots;
             int idx = OverridesEditor.SelectedIndex(psd, state, _groupKey);
+            _current = idx;
+            _max = Math.Max(0, children.Count - 1);
             _updating = true;
             try
             {
-                _slider.Maximum = Math.Max(0, children.Count - 1);
+                _slider.Maximum = _max;
                 _slider.Value = Math.Max(0, idx);
                 if (group != null)
                 {
@@ -697,10 +772,13 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
                 }
             }
             finally { _updating = false; }
+            if (!_typing) ShowIndex();
+            _indexBox.IsEnabled = children.Count > 0;
             // フォルダ（または親フォルダ）が非表示のときは、名前とスライダーを薄く表示する（チェックはそのまま）
             double o = group == null || state.EffectiveVisible[group.Index] ? 1.0 : 0.45;
-            _title.Opacity = o; _slider.Opacity = o; _valueText.Opacity = o;
-            _valueText.Text = idx >= 0 ? $"{idx}: {children[idx].Name}" : "（なし）";
+            _title.Opacity = o; _slider.Opacity = o; _valueText.Opacity = o; _indexBox.Opacity = o;
+            _valueText.Text = idx >= 0 ? children[idx].Name : "（なし）";
+            _valueText.ToolTip = _valueText.Text;
         }
     }
 

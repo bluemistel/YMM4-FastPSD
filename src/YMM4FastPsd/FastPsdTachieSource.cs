@@ -181,6 +181,14 @@ internal sealed class FastPsdTachieSource : ITachieSource2
             return default;
         }
 
+        // ---- 喋る時のみ表示（v1.1.0。v1.1.0 での名前は「セリフがない時に非表示にする」）。PSD は持ったままにして、声が来たらすぐ表示できるようにする ----
+        if (ip?.HideWhenNoSpeech == true && voiceVolume < 0)
+        {
+            ShowEmpty();
+            _hasState = false; // 次に表示するときは必ず合成し直す（出力を空にしたので）
+            return default;
+        }
+
         // ---- PSD の取得（変わったときだけ） ----
         if (_entry == null || !string.Equals(path, _path, StringComparison.OrdinalIgnoreCase) || PsdRegistry.CheckStale(_entry))
         {

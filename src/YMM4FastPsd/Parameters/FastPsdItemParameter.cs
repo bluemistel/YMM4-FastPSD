@@ -9,6 +9,16 @@ namespace YMM4FastPsd.Parameters;
 /// <summary>立ち絵アイテムに保存する設定</summary>
 public sealed class FastPsdItemParameter : TachieItemParameterBase, YMM4FastPsd.UI.IOverridesOwner, ILayerOptionsOwner
 {
+    /// <summary>
+    /// セリフがない時（再生位置にこのキャラのボイスアイテムがない時。YMM4 から届く声の大きさが -1）は、立ち絵を表示しない（v1.1.0）。
+    /// 標準の PSD 立ち絵の「セリフがない時に非表示にする」と同じ動き。立ち絵アイテムだけの設定。
+    /// 表示名は v1.1.1 で「喋る時のみ表示」に変えた（ユーザーの指定）。保存の名前（HideWhenNoSpeech）は変えていない。
+    /// </summary>
+    [Display(Name = "喋る時のみ表示", Description = "オンにすると、再生位置にこのキャラのボイスアイテムがある時だけ立ち絵を表示します", Order = 0)]
+    [ToggleSlider]
+    public bool HideWhenNoSpeech { get => hideWhenNoSpeech; set => Set(ref hideWhenNoSpeech, value); }
+    bool hideWhenNoSpeech;
+
     [Display(Name = "反転", Description = LayerOptions.FlipDescription, Order = 1)]
     [EnumComboBox]
     public FlipSetting Flip { get => flip; set => Set(ref flip, value); }
