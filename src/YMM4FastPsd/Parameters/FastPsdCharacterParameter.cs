@@ -39,5 +39,17 @@ public sealed class FastPsdCharacterParameter : TachieCharacterParameterBase, IF
         if (string.Equals(FilePath, from, StringComparison.OrdinalIgnoreCase)) FilePath = to;
     }
 
-    public IEnumerable<TimelineResource> GetResources() => [];
+    /// <summary>
+    /// 使用素材一覧に PSD を立ち絵の素材として出す（v1.1.2）。
+    /// PSD のパス（ファイル名・フォルダ名）に作品ID（sm・im・nc など）があれば、YMM4 がそれを拾って親作品一覧にも入れる。
+    /// 標準の PSD 立ち絵（PsdTachieCharacterParameter）と同じ書き方。
+    /// </summary>
+    public IEnumerable<TimelineResource> GetResources()
+    {
+        if (TimelineResource.TryParseFromPath(FilePath, TachieResourceType, out var resource))
+            yield return resource;
+    }
+
+    /// <summary>YMM4 の更新で番号がずれても困らないよう、名前で引く（v1.1.2）</summary>
+    static readonly TimelineResourceType TachieResourceType = Ymm4Enum.ByName("Tachie", TimelineResourceType.Tachie);
 }
