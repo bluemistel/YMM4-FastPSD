@@ -485,6 +485,14 @@ using (var psd = PsdFile.Open(rulesPath))
         favFile.Save(tmpPsd);
         Check(SettingsFile.Load(tmpPsd).SettingSets[0].Presets[0].Favorite, "お気に入りはファイルに保存される");
         Check(favFile.SettingSets[0].DuplicateAs("複製").Presets[0].Favorite, "設定セットを複製してもお気に入りは引き継ぐ");
+
+        // スライダーの差分のお気に入り（v1.2.0）
+        Check(favFile.SettingSets[0].SliderFavorites.Count == 0, "v1.1.2 以前のファイルは、スライダーの差分のお気に入りなしとして読む");
+        Check(favFile.SettingSets[0].ToggleSliderFavorite("目/開き") && favFile.SettingSets[0].SliderFavorites.SequenceEqual(["目/開き"]), "スライダーの差分をお気に入りにする");
+        favFile.Save(tmpPsd);
+        Check(SettingsFile.Load(tmpPsd).SettingSets[0].SliderFavorites.SequenceEqual(["目/開き"]), "スライダーの差分のお気に入りはファイルに保存される");
+        Check(favFile.SettingSets[0].DuplicateAs("複製2").SliderFavorites.SequenceEqual(["目/開き"]), "設定セットを複製してもスライダーの差分のお気に入りは引き継ぐ");
+        Check(!favFile.SettingSets[0].ToggleSliderFavorite("目/開き") && favFile.SettingSets[0].SliderFavorites.Count == 0, "もう一度押すとお気に入りを外す");
     }
     finally { try { File.Delete(SettingsFile.PathFor(tmpPsd)); } catch { } }
 }

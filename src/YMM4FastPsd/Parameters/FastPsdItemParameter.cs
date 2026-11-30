@@ -48,7 +48,9 @@ public sealed class FastPsdItemParameter : TachieItemParameterBase, YMM4FastPsd.
     /// レイヤーの差分（変更した部分だけ）を JSON で持つ。
     /// YMM4 がプロジェクトに保存しやすいよう、文字列にしている。編集はレイヤーツリーの画面から行う。
     /// </summary>
-    [System.ComponentModel.DataAnnotations.Display(Name = "レイヤー", Description = "レイヤーの表示・プリセット・スライダー。中クリックでその要素だけを表示（同じフォルダのほかの要素をオフ）、右クリックで口パク・母音口パク・目パチ・スライダー化を設定できます", Order = 10)]
+    // 名前を空にすると、YMM4 の設定欄は名前の列（80px）を消して、この欄を左端まで広げる（v1.2.0。ユーザーの選択）。
+    // 説明は「レイヤー」タブの見出しに出す（LayerTreeEditor）。
+    [System.ComponentModel.DataAnnotations.Display(Name = "", Order = 10)]
     [YMM4FastPsd.UI.LayerTreeEditor]
     public string OverridesJson { get => overridesJson; set => Set(ref overridesJson, value); }
     string overridesJson = "";

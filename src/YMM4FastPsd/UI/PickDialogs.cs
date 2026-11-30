@@ -82,6 +82,15 @@ internal abstract class LayerPickDialogBase : Window
 
     readonly IReadOnlySet<int> _disabled;
 
+    /// <summary>選べない要素か（その要素か親フォルダが、相手のいる反転用の要素）</summary>
+    protected static bool IsDisabledLayer(PsdLayer layer, IReadOnlySet<int>? disabled)
+    {
+        if (disabled == null) return false;
+        for (var l = layer; l != null; l = l.Parent)
+            if (disabled.Contains(l.Index)) return true;
+        return false;
+    }
+
     protected LayerPickDialogBase(PsdFile psd, PsdLayer target, Func<PsdLayer, ImageSource?> thumb, IReadOnlySet<int>? disabled)
     {
         _disabled = disabled ?? new HashSet<int>();
@@ -301,6 +310,10 @@ internal sealed class FrameSetupDialog : LayerPickDialogBase
 
         foreach (var key in currentFrames)
             if (psd.ByKey.TryGetValue(key, out var l)) _frames.Add(new PickedItem { Layer = l, Thumb = thumb });
+        // 新しく設定するときは、右クリックした差分を一番上（開いた目・開いた口のコマ）に入れておく（v1.2.0。ユーザーの依頼）。
+        // 設定済みのものを変更するときは、今の設定のまま開く。選べない要素（相手のいる反転用）は入れない。
+        if (_frames.Count == 0 && !IsDisabledLayer(target, disabled))
+            _frames.Add(new PickedItem { Layer = target, Thumb = thumb });
         Renumber();
 
         var root = new DockPanel { Margin = new Thickness(12) };

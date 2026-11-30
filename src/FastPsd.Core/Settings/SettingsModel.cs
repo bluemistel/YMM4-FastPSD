@@ -149,6 +149,19 @@ public sealed class SettingSet
     public List<BlinkSetting> Blinks { get; set; } = [];
     /// <summary>スライダー化したフォルダのキー</summary>
     public List<string> SliderGroups { get; set; } = [];
+    /// <summary>
+    /// スライダーのプルダウンでお気に入りにした差分（要素のキー。v1.2.0 から。古いファイルにはなく、空として読む）。
+    /// お気に入りはプルダウンの一覧の上に並ぶ（番号とスライダーの並びは PSD の順のまま）。
+    /// </summary>
+    public List<string> SliderFavorites { get; set; } = [];
+
+    /// <summary>スライダーの差分のお気に入りを切り替え、切り替え後の値を返す</summary>
+    public bool ToggleSliderFavorite(string key)
+    {
+        if (SliderFavorites.Remove(key)) return false;
+        SliderFavorites.Add(key);
+        return true;
+    }
 
     /// <summary>一覧に出す順番：お気に入りが上。お気に入り同士・それ以外同士は保存した順。</summary>
     public IEnumerable<Preset> PresetsInDisplayOrder() =>

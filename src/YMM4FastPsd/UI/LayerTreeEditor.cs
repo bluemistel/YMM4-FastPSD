@@ -45,20 +45,27 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
         var root = new DockPanel();
 
         // ---- プリセット ----
-        var presetRow = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
-        var label = new TextBlock { Text = "プリセット", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
-        DockPanel.SetDock(label, Dock.Left);
+        // 幅で並べ方を切り替える（v1.2.0）：広いときは「プリセット」・プルダウン・ボタンを1行、
+        // 狭いときはボタンを2行目に回す（以前は狭いとプルダウンが幅 0 になって消えていた）。
+        var presetRow = new Grid { Margin = new Thickness(0, 0, 0, 4) };
+        presetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        presetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        presetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        presetRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        presetRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        // 左右の余白は YMM4 の項目名と同じ 6px（PropertiesEditor の名前の欄の Margin）。上の「喋る時のみ表示」などと文字の左端がそろう
+        var label = new TextBlock { Text = "プリセット", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 0) };
         presetRow.Children.Add(label);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal };
         buttons.Children.Add(SmallButton("保存", "現在の状態に名前を付けて、プリセットとして保存します", SavePreset));
         buttons.Children.Add(SmallButton("名前変更", "選んでいるプリセットの名前を変えます", RenamePreset));
         buttons.Children.Add(SmallButton("削除", "選んでいるプリセットを削除します", DeletePreset));
         buttons.Children.Add(SmallButton("リセット", "このアイテムで変更した内容をすべて取り消し、PSDの状態に戻します", ResetOverrides));
-        DockPanel.SetDock(buttons, Dock.Right);
+        Grid.SetColumn(buttons, 2);
         presetRow.Children.Add(buttons);
         _presetBox = new ComboBox
         {
-            MinWidth = 120,
+            MinWidth = 60,
             ItemTemplate = PresetTemplate(),
             ToolTip = "選ぶと、その内容がこのアイテムにコピーされます（その後も自由に変更できます）。\n名前の左の星をクリックすると、お気に入りとして一覧の上に並びます。",
         };
@@ -66,7 +73,27 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
         // 一覧の中の星は、項目の選択より先に受け取る（選ばず・閉じずに、お気に入りだけ切り替える）
         _presetBox.PreviewMouseLeftButtonDown += OnPresetPreviewMouseDown;
         _presetBox.PreviewMouseLeftButtonUp += OnPresetPreviewMouseUp;
+        Grid.SetColumn(_presetBox, 1);
         presetRow.Children.Add(_presetBox);
+        void LayoutPresetRow()
+        {
+            label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            buttons.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            bool wide = presetRow.ActualWidth >= label.DesiredSize.Width + PresetBoxMinWidth + buttons.DesiredSize.Width;
+            if (wide)
+            {
+                Grid.SetRow(buttons, 0); Grid.SetColumn(buttons, 2); Grid.SetColumnSpan(buttons, 1);
+                buttons.HorizontalAlignment = HorizontalAlignment.Stretch;
+                buttons.Margin = new Thickness(0);
+            }
+            else
+            {
+                Grid.SetRow(buttons, 1); Grid.SetColumn(buttons, 0); Grid.SetColumnSpan(buttons, 3);
+                buttons.HorizontalAlignment = HorizontalAlignment.Right;
+                buttons.Margin = new Thickness(0, 4, 0, 0);
+            }
+        }
+        presetRow.SizeChanged += (_, _) => LayoutPresetRow();
         DockPanel.SetDock(presetRow, Dock.Top);
         root.Children.Add(presetRow);
 
@@ -85,7 +112,12 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
 
         _sliderPanel = new StackPanel { Margin = new Thickness(4) };
         _tabs = new TabControl();
-        _tabs.Items.Add(new TabItem { Header = "レイヤー", Content = _tree });
+        // 設定欄の名前の列をなくしたので（v1.2.0）、以前その名前に出していた説明はタブの見出しに出す
+        _tabs.Items.Add(new TabItem
+        {
+            Header = "レイヤー", Content = _tree,
+            ToolTip = "レイヤーの表示・プリセット・スライダー。中クリックでその要素だけを表示（同じフォルダのほかの要素をオフ）、右クリックで口パク・母音口パク・目パチ・スライダー化を設定できます",
+        });
         _tabs.Items.Add(new TabItem { Header = "スライダー", Content = new ScrollViewer { Content = _sliderPanel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } });
         root.Children.Add(_tabs);
 
@@ -257,6 +289,7 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
         lock (_thumbs.Images)
             foreach (var (index, img) in _thumbs.Images)
                 if (_nodes.TryGetValue(index, out var vm) && vm.Thumbnail == null) vm.Thumbnail = img;
+        ApplySliderThumbnails();
         UpdateStatus();
     }
 
@@ -520,10 +553,18 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
         // 項目の高さは上下に 3 ずつ足して 6 高くする（v1.1.0。ユーザーの依頼。星と名前は上下の中央のまま）
         style.Setters.Add(new Setter(PaddingProperty, new Thickness(PresetStarLeft, pad.Top + PresetItemExtraHeight / 2, pad.Right, pad.Bottom + PresetItemExtraHeight / 2)));
         _presetBox.ItemContainerStyle = style;
+        _choiceItemStyle = style;
+        foreach (var row in _sliderPanel.Children.OfType<SliderRow>()) row.SetItemStyle(style);
     }
+
+    /// <summary>プリセットと同じ項目スタイル（スライダーのプルダウンにも使う。v1.2.0）</summary>
+    Style? _choiceItemStyle;
 
     /// <summary>項目の左端から星の枠まで（動く立ち絵の画面〔拡大率125%〕で、項目の左端から星の見える端まで 6px）</summary>
     const double PresetStarLeft = 4.5;
+
+    /// <summary>プリセット行を1行に並べるときに、プルダウンに残す最小の幅（v1.2.0）</summary>
+    const double PresetBoxMinWidth = 150;
 
     /// <summary>一覧の項目を、テーマの高さより高くする量（v1.1.0）</summary>
     const double PresetItemExtraHeight = 6;
@@ -632,12 +673,20 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
                 _sliderPanel.Children.Add(new TextBlock { Text = "スライダー化したフォルダはありません。\n「レイヤー」画面でフォルダを右クリック →「スライダー化」で追加できます。", TextWrapping = TextWrapping.Wrap, Opacity = 0.8 });
             foreach (var key in groups) _sliderPanel.Children.Add(CreateSliderRow(psd, key));
         }
-        foreach (var row in _sliderPanel.Children.OfType<SliderRow>()) row.Update(psd, state, Rules);
+        var favorites = set?.SliderFavorites.ToHashSet() ?? [];
+        foreach (var row in _sliderPanel.Children.OfType<SliderRow>()) row.Update(psd, state, Rules, favorites, ThumbOf);
+    }
+
+    /// <summary>サムネイルが届いたら、スライダーのプルダウンの画像も入れ直す</summary>
+    void ApplySliderThumbnails()
+    {
+        foreach (var row in _sliderPanel.Children.OfType<SliderRow>()) row.RefreshThumbnails(ThumbOf);
     }
 
     SliderRow CreateSliderRow(PsdFile psd, string groupKey)
     {
         var row = new SliderRow(groupKey, psd.ByKey.TryGetValue(groupKey, out var g) ? g.Name : "（最上位）");
+        if (_choiceItemStyle != null) row.SetItemStyle(_choiceItemStyle);
         row.ValueCommitted += index =>
         {
             if (_owner == null || _entry == null) return;
@@ -649,15 +698,31 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
             var sliders = CurrentSet?.SliderGroups ?? [];
             Commit(OverridesEditor.SetVisible(_owner.GetOverrides(), _entry.Psd, group, visible, Rules, sliders));
         };
+        row.FavoriteToggled += key =>
+        {
+            if (_cp == null) return;
+            Safe("お気に入りの切り替え", () =>
+            {
+                bool now = false;
+                EditorContext.UpdateSet(_cp, s => now = s.ToggleSliderFavorite(key));
+                FastPsdLog.Info($"スライダーの差分のお気に入り「{key}」→ {now}");
+                QueueRefresh(); // 一覧の並べ替えは、このクリックの処理が終わってから行う
+            });
+        };
         return row;
     }
 
-    sealed class SliderRow : DockPanel
+    /// <summary>
+    /// スライダー化したフォルダ1つ分の行（v1.2.0 で作り直し）。
+    /// 広いとき：チェック・フォルダ名・スライダー・番号・差分のプルダウンを1行。
+    /// 狭いとき：1行目にチェック・フォルダ名・プルダウン、2行目にスライダー・番号。
+    /// </summary>
+    sealed class SliderRow : Grid
     {
         readonly string _groupKey;
         readonly Slider _slider;
         readonly TextBox _indexBox;
-        readonly TextBlock _valueText;
+        readonly ComboBox _choiceBox;
         readonly CheckBox _visible;
         readonly TextBlock _title;
         bool _updating;
@@ -665,25 +730,42 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
         bool _typing;
         int _current = -1;
         int _max;
+        /// <summary>プルダウンの中身（お気に入りが上。並びが変わったときだけ入れ直す）</summary>
+        List<SliderChoice> _choices = [];
+        string _choiceSignature = "\u0000";
+        /// <summary>星を押したときの差分（離したときに同じ星なら切り替える）</summary>
+        SliderChoice? _starPressed;
         public event Action<int>? ValueCommitted;
         public event Action<bool>? VisibilityToggled;
+        public event Action<string>? FavoriteToggled;
+
+        /// <summary>1行に並べるときの最小の幅（これより狭いと2行にする）</summary>
+        const double WideMinWidth = 520;
+        const double ChoiceWidth = 180;
 
         public SliderRow(string groupKey, string name)
         {
             _groupKey = groupKey;
             Margin = new Thickness(0, 0, 0, 6);
+            ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });                       // 0 チェック
+            ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });                       // 1 フォルダ名
+            ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });  // 2 スライダー
+            ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });                       // 3 番号
+            ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });                       // 4 プルダウン
+            RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
             // フォルダ自体の表示・非表示（レイヤー画面のフォルダのチェックと同じ）
             _visible = new CheckBox { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0), ToolTip = "このフォルダを表示する", Visibility = groupKey.Length == 0 ? Visibility.Collapsed : Visibility.Visible };
             _visible.Checked += (_, _) => { if (!_updating) VisibilityToggled?.Invoke(true); };
             _visible.Unchecked += (_, _) => { if (!_updating) VisibilityToggled?.Invoke(false); };
-            DockPanel.SetDock(_visible, Dock.Left);
             Children.Add(_visible);
-            _title = new TextBlock { Text = name, Width = 120, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = name };
-            DockPanel.SetDock(_title, Dock.Left);
+            _title = new TextBlock { Text = name, MaxWidth = 120, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = name, Margin = new Thickness(0, 0, 6, 0) };
+            SetColumn(_title, 1);
             Children.Add(_title);
-            _valueText = new TextBlock { Width = 120, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
-            DockPanel.SetDock(_valueText, Dock.Right);
-            Children.Add(_valueText);
+            _slider = new Slider { Minimum = 0, TickFrequency = 1, IsSnapToTickEnabled = true, SmallChange = 1, LargeChange = 1, VerticalAlignment = VerticalAlignment.Center, MinWidth = 60 };
+            _slider.ValueChanged += (_, e) => { if (!_updating) ValueCommitted?.Invoke((int)Math.Round(e.NewValue)); };
+            Children.Add(_slider);
             // 番号の入力欄（v1.1.0）。上から 0, 1, 2…。Enter か欄から離れたときに反映し、範囲の外は近い端にそろえる。
             // 数字以外が入っているときは枠を赤くするだけ（ダイアログは出さない）。Esc で今の番号に戻す。
             _indexBox = new TextBox
@@ -703,11 +785,71 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
                 else if (e.Key == System.Windows.Input.Key.Escape) { _typing = false; ShowIndex(); e.Handled = true; }
             };
             _indexBox.LostKeyboardFocus += (_, _) => CommitIndexBox();
-            DockPanel.SetDock(_indexBox, Dock.Right);
             Children.Add(_indexBox);
-            _slider = new Slider { Minimum = 0, TickFrequency = 1, IsSnapToTickEnabled = true, SmallChange = 1, LargeChange = 1, VerticalAlignment = VerticalAlignment.Center };
-            _slider.ValueChanged += (_, e) => { if (!_updating) ValueCommitted?.Invoke((int)Math.Round(e.NewValue)); };
-            Children.Add(_slider);
+            // 差分のプルダウン（v1.2.0）。左から お気に入りの星・サムネイル・名前。お気に入りは一覧の上に並ぶ。
+            _choiceBox = new ComboBox
+            {
+                ItemTemplate = SliderChoiceTemplate(), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0),
+                ToolTip = "選ぶと、その差分に切り替えます。\n名前の左の星をクリックすると、お気に入りとして一覧の上に並びます。",
+            };
+            _choiceBox.SelectionChanged += (_, _) =>
+            {
+                if (_updating || _choiceBox.SelectedItem is not SliderChoice c || c.Index == _current) return;
+                ValueCommitted?.Invoke(c.Index);
+            };
+            _choiceBox.PreviewMouseLeftButtonDown += (_, e) =>
+            {
+                _starPressed = null;
+                if (FavoriteStarInList(e.OriginalSource) is not { DataContext: SliderChoice c }) return;
+                _starPressed = c;
+                e.Handled = true; // 項目の選択・一覧を閉じる動作をさせない
+            };
+            _choiceBox.PreviewMouseLeftButtonUp += (_, e) =>
+            {
+                var pressed = _starPressed;
+                _starPressed = null;
+                if (FavoriteStarInList(e.OriginalSource) is not { DataContext: SliderChoice c }) return;
+                e.Handled = true;
+                if (pressed == null || pressed.Key != c.Key) return;
+                FavoriteToggled?.Invoke(c.Key);
+            };
+            Children.Add(_choiceBox);
+
+            SizeChanged += (_, _) => ApplyLayout(ActualWidth >= WideMinWidth);
+            ApplyLayout(true);
+        }
+
+        public void SetItemStyle(Style style) => _choiceBox.ItemContainerStyle = style;
+
+        bool? _wide;
+
+        void ApplyLayout(bool wide)
+        {
+            if (_wide == wide) return;
+            _wide = wide;
+            if (wide)
+            {
+                Place(_slider, 0, 2, 1);
+                Place(_indexBox, 0, 3, 1);
+                Place(_choiceBox, 0, 4, 1);
+                _choiceBox.Width = ChoiceWidth;
+                _slider.Margin = new Thickness(0);
+            }
+            else
+            {
+                Place(_choiceBox, 0, 2, 3);
+                _choiceBox.Width = double.NaN;
+                Place(_slider, 1, 0, 3);
+                Place(_indexBox, 1, 3, 2);
+                _indexBox.HorizontalAlignment = HorizontalAlignment.Left;
+                _slider.Margin = new Thickness(0, 4, 0, 0);
+            }
+            _indexBox.Margin = new Thickness(6, wide ? 0 : 4, 0, 0);
+        }
+
+        static void Place(UIElement e, int row, int column, int span)
+        {
+            SetRow(e, row); SetColumn(e, column); SetColumnSpan(e, span);
         }
 
         /// <summary>全角の数字も受け付ける（日本語入力のまま打っても使えるように）</summary>
@@ -753,7 +895,7 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
             finally { _updating = false; }
         }
 
-        public void Update(PsdFile psd, VisibilityState state, RuleOptions rules)
+        public void Update(PsdFile psd, VisibilityState state, RuleOptions rules, IReadOnlySet<string> favorites, Func<PsdLayer, ImageSource?> thumb)
         {
             var group = _groupKey.Length == 0 ? null : psd.ByKey[_groupKey];
             var children = group?.Children ?? psd.Roots;
@@ -770,17 +912,85 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
                     _visible.IsChecked = state.Visible[group.Index];
                     _visible.IsEnabled = !(rules.Exclamation && group.Name.StartsWith('!')); // 「!」は常に表示
                 }
+                UpdateChoices(children, favorites, thumb);
+                _choiceBox.SelectedItem = _choices.FirstOrDefault(c => c.Index == idx);
             }
             finally { _updating = false; }
             if (!_typing) ShowIndex();
             _indexBox.IsEnabled = children.Count > 0;
+            _choiceBox.IsEnabled = children.Count > 0;
             // フォルダ（または親フォルダ）が非表示のときは、名前とスライダーを薄く表示する（チェックはそのまま）
             double o = group == null || state.EffectiveVisible[group.Index] ? 1.0 : 0.45;
-            _title.Opacity = o; _slider.Opacity = o; _valueText.Opacity = o; _indexBox.Opacity = o;
-            _valueText.Text = idx >= 0 ? children[idx].Name : "（なし）";
-            _valueText.ToolTip = _valueText.Text;
+            _title.Opacity = o; _slider.Opacity = o; _choiceBox.Opacity = o; _indexBox.Opacity = o;
+            _choiceBox.ToolTip = (idx >= 0 ? children[idx].Name : "（なし）") + "\n選ぶと、その差分に切り替えます。名前の左の星をクリックすると、お気に入りとして一覧の上に並びます。";
+        }
+
+        /// <summary>プルダウンの中身を作る。お気に入りが上（お気に入り同士・それ以外同士は PSD の順）。</summary>
+        void UpdateChoices(IReadOnlyList<PsdLayer> children, IReadOnlySet<string> favorites, Func<PsdLayer, ImageSource?> thumb)
+        {
+            var ordered = children.Select((l, i) => (Layer: l, Index: i, Fav: favorites.Contains(l.Key)))
+                .OrderBy(x => x.Fav ? 0 : 1).ThenBy(x => x.Index).ToList();
+            var sig = string.Join("\n", ordered.Select(x => $"{x.Layer.Key}\t{x.Fav}"));
+            if (sig == _choiceSignature) return;
+            _choiceSignature = sig;
+            bool wasOpen = _choiceBox.IsDropDownOpen;
+            _choices = ordered.Select(x => new SliderChoice
+            {
+                Key = x.Layer.Key, Name = x.Layer.Name, Index = x.Index, Favorite = x.Fav, IsGroup = x.Layer.IsGroup,
+                Layer = x.Layer, Thumbnail = x.Layer.IsGroup ? null : thumb(x.Layer),
+            }).ToList();
+            _choiceBox.ItemsSource = _choices;
+            if (wasOpen && !_choiceBox.IsDropDownOpen) _choiceBox.IsDropDownOpen = true; // 星を切り替えても一覧は開いたまま
+        }
+
+        public void RefreshThumbnails(Func<PsdLayer, ImageSource?> thumb)
+        {
+            foreach (var c in _choices)
+                if (!c.IsGroup && c.Thumbnail == null && c.Layer != null) c.Thumbnail = thumb(c.Layer);
         }
     }
+
+    /// <summary>
+    /// スライダーの差分のプルダウンの項目（v1.2.0）。プリセットの項目と同じ星の見た目に、サムネイル（フォルダはアイコン）を足したもの。
+    /// 閉じた欄では、お気に入りでなければ星を出さない（場所は空けておく）。
+    /// </summary>
+    static DataTemplate SliderChoiceTemplate() => (DataTemplate)System.Windows.Markup.XamlReader.Parse("""
+        <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+            <StackPanel Orientation="Horizontal">
+                <Border x:Name="StarHit" Tag="FavoriteStar" Background="Transparent" Margin="-4,-4,2,-4" Padding="4" VerticalAlignment="Center">
+                    <Path x:Name="Star" Width="15" Height="15" Stretch="None" SnapsToDevicePixels="False"
+                          Data="STAR_GEOMETRY"
+                          Fill="{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}"/>
+                </Border>
+                <TextBlock x:Name="FolderIcon" Text="&#xE8B7;" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center" Margin="0,0,4,0" Visibility="Collapsed"/>
+                <Image x:Name="Thumb" Source="{Binding Thumbnail}" MaxWidth="44" Height="22" Stretch="Uniform" Margin="0,0,4,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+                <TextBlock Text="{Binding Name}" VerticalAlignment="Center"/>
+            </StackPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsGroup}" Value="True">
+                    <Setter TargetName="FolderIcon" Property="Visibility" Value="Visible"/>
+                    <Setter TargetName="Thumb" Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Favorite}" Value="True">
+                    <Setter TargetName="Star" Property="Fill">
+                        <Setter.Value>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop Color="#FFE061" Offset="0"/>
+                                <GradientStop Color="#D7A548" Offset="1"/>
+                            </LinearGradientBrush>
+                        </Setter.Value>
+                    </Setter>
+                </DataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Favorite}" Value="False"/>
+                        <Condition Binding="{Binding RelativeSource={RelativeSource AncestorType=ComboBoxItem}}" Value="{x:Null}"/>
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="StarHit" Property="Visibility" Value="Hidden"/>
+                </MultiDataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+        """.Replace("STAR_GEOMETRY", StarGeometry));
 
     // ------------------------------------------------------------------
     // 右クリックメニュー
