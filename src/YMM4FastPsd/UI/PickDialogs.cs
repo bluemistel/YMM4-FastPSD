@@ -733,105 +733,100 @@ internal sealed class RelayCommand(Action run) : System.Windows.Input.ICommand
     public void Execute(object? parameter) => run();
 }
 
-/// <summary>連動差分の一覧の1行（チェックで選ぶ）</summary>
-internal sealed class LinkNode : INotifyPropertyChanged
-{
-    public required PsdLayer Layer { get; init; }
-    public string Label => Layer.Name;
-    public ObservableCollection<LinkNode> Children { get; } = [];
-    public ImageSource? Thumbnail { get; init; }
-    public Visibility FolderIconVisibility => Layer.IsGroup ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility ThumbVisibility => !Layer.IsGroup ? Visibility.Visible : Visibility.Collapsed;
-    /// <summary>選べない要素（このコマ自身・相手のいる反転用の要素とその中身）</summary>
-    public bool IsEnabled { get; init; } = true;
-    public double Dim => IsEnabled ? 1.0 : 0.35;
-
-    bool _isChecked;
-    public bool IsChecked { get => _isChecked; set { if (_isChecked != value) { _isChecked = value; OnChanged(); } } }
-    bool _isExpanded;
-    public bool IsExpanded { get => _isExpanded; set { if (_isExpanded != value) { _isExpanded = value; OnChanged(); } } }
-
-    public event PropertyChangedEventHandler? PropertyChanged;
-    void OnChanged([CallerMemberName] string? n = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(n));
-}
-
 /// <summary>
-/// 目パチのコマの「差分を追加」の画面（v1.4.1）。PSD 全体の一覧からチェックで選ぶ（複数可・外すのもここで。ユーザーの選択）。
+/// 目パチのコマの「差分を追加」の画面（v1.4.1。v1.4.3 で、目パチ・口パクの設定画面と同じ形にした。ユーザーの依頼）。
+/// 左: PSD の一覧（上に「コマと同じフォルダ」、下に「PSD全体」）。右: 連動させる差分。
+/// 左からドラッグ（またはダブルクリック）して右へ入れ、右から外へドラッグするか「外す」で外す。並びは動きに関係ない。
 /// 選んだ要素は、そのコマが出ているときはオン、同じ目パチのほかのコマが出ているときはオフになる。
 /// </summary>
-internal sealed class LinkPickDialog : Window
+internal sealed class LinkPickDialog : LayerPickDialogBase
 {
-    readonly List<LinkNode> _all = [];
-    /// <summary>チェックを付けた要素のキー（PSD の上からの順）</summary>
-    public List<string> Result => _all.Where(n => n.IsChecked).Select(n => n.Layer.Key).ToList();
+    readonly ObservableCollection<PickedItem> _links = [];
+    readonly ListBox _list;
+    readonly IReadOnlySet<int>? _disabled;
+    Point _listDragStart;
+    PickedItem? _listDragItem;
+
+    /// <summary>右の欄に入れた要素のキー（右の欄の上からの順）</summary>
+    public List<string> Result => _links.Where(l => l.Layer != null).Select(l => l.Layer!.Key).ToList();
 
     public LinkPickDialog(PsdFile psd, PsdLayer frame, IReadOnlyList<string> current, Func<PsdLayer, ImageSource?> thumb, IReadOnlySet<int>? disabled)
+        : base(psd, frame, thumb, disabled)
     {
+        _disabled = disabled;
         Title = "連動させる差分 - " + frame.Name;
-        Width = 460;
+        Width = 760;
         Height = 600;
-        WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        ShowInTaskbar = false;
-        ResizeMode = ResizeMode.CanResizeWithGrip;
 
-        var checkedKeys = current.ToHashSet(StringComparer.Ordinal);
-        // チェックの付いた要素とコマの場所まで開いておく
-        var expand = new HashSet<PsdLayer>();
-        foreach (var k in current.Append(frame.Key))
-            if (psd.ByKey.TryGetValue(k, out var l))
-                for (var p = l.Parent; p != null; p = p.Parent) expand.Add(p);
-
-        LinkNode Node(PsdLayer l, bool parentDisabled)
-        {
-            bool off = parentDisabled || (disabled?.Contains(l.Index) ?? false);
-            var n = new LinkNode
-            {
-                Layer = l,
-                Thumbnail = l.IsGroup ? null : thumb(l),
-                IsEnabled = !off && l != frame,
-                IsChecked = checkedKeys.Contains(l.Key),
-                IsExpanded = expand.Contains(l),
-            };
-            _all.Add(n);
-            foreach (var c in l.Children) n.Children.Add(Node(c, off));
-            return n;
-        }
-        var roots = psd.Roots.Select(l => Node(l, false)).ToList();
+        foreach (var key in current)
+            if (psd.ByKey.TryGetValue(key, out var l)) _links.Add(new PickedItem { Layer = l, Thumb = thumb });
 
         var root = new DockPanel { Margin = new Thickness(12) };
-        var help = new TextBlock
-        {
-            Text = $"「{frame.Name}」と一緒にオン・オフする差分（白目など）にチェックを付けてください。このコマが出ているときはオン、同じ目パチのほかのコマが出ているときはオフになります。「!」「*」ルールは無視し、自分の位置に描きます（親フォルダのオン・オフは変えません）。",
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 0, 0, 8),
-        };
+        var help = Help($"「{frame.Name}」と一緒にオン・オフする差分（白目など）を、左の一覧からドラッグ（またはダブルクリック）して右へ入れてください。右の一覧から外へドラッグするか「外す」で外します。\n" +
+            "このコマが出ているときはオン、同じ目パチのほかのコマが出ているときはオフになります。「!」「*」ルールは無視し、自分の位置に描きます（親フォルダのオン・オフは変えません）。");
         DockPanel.SetDock(help, Dock.Top);
         root.Children.Add(help);
+
         var buttons = InputDialog.Buttons(this, () => true);
         DockPanel.SetDock(buttons, Dock.Bottom);
         root.Children.Add(buttons);
 
-        var tree = new TreeView { ItemTemplate = LinkTemplate(), ItemsSource = roots };
-        VirtualizingPanel.SetIsVirtualizing(tree, true);
-        VirtualizingPanel.SetVirtualizationMode(tree, VirtualizationMode.Recycling);
-        Loaded += (_, _) =>
+        var right = new DockPanel();
+        var title = new TextBlock { Text = "連動させる差分", Margin = new Thickness(0, 0, 0, 4), Opacity = 0.8 };
+        DockPanel.SetDock(title, Dock.Top);
+        right.Children.Add(title);
+        var side = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
+        var remove = new Button { Content = "外す", Margin = new Thickness(0, 0, 6, 0), Padding = new Thickness(8, 2, 8, 2) };
+        remove.Click += (_, _) => { if (_list?.SelectedItem is PickedItem p) RemovePicked(p); };
+        side.Children.Add(remove);
+        DockPanel.SetDock(side, Dock.Bottom);
+        right.Children.Add(side);
+
+        _list = new ListBox { ItemsSource = _links, ItemTemplate = PickedTemplate(), AllowDrop = true, MinHeight = 120 };
+        _list.DragOver += (_, e) =>
         {
-            var style = new Style(typeof(TreeViewItem), TryFindResource(typeof(TreeViewItem)) as Style);
-            style.Setters.Add(new Setter(TreeViewItem.IsExpandedProperty, new System.Windows.Data.Binding(nameof(LinkNode.IsExpanded)) { Mode = System.Windows.Data.BindingMode.TwoWay }));
-            tree.ItemContainerStyle = style;
+            var layer = LayerFrom(e);
+            e.Effects = layer == null ? DragDropEffects.None : e.Data.GetDataPresent(PickedFormat) ? DragDropEffects.Move : DragDropEffects.Copy;
+            e.Handled = true;
         };
-        root.Children.Add(tree);
+        _list.Drop += (_, e) =>
+        {
+            e.Handled = true;
+            if (e.Data.GetData(PickedFormat) is PickedItem) return; // 右の欄の中で動かしても並びは関係ないので何もしない
+            if (e.Data.GetData(LayerFormat) is PsdLayer layer) Add(layer);
+        };
+        _list.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            _listDragItem = (FindAncestor<ListBoxItem>(e.OriginalSource as DependencyObject))?.DataContext as PickedItem;
+            _listDragStart = e.GetPosition(this);
+        };
+        _list.PreviewMouseMove += (_, e) =>
+        {
+            if (_listDragItem == null || e.LeftButton != MouseButtonState.Pressed) return;
+            var d = e.GetPosition(this) - _listDragStart;
+            if (Math.Abs(d.X) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(d.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+            var item = _listDragItem;
+            _listDragItem = null;
+            StartPickedDrag(_list, item);
+        };
+        right.Children.Add(_list);
+
+        root.Children.Add(SplitLayout(right));
         Content = root;
     }
 
-    static HierarchicalDataTemplate LinkTemplate() => (HierarchicalDataTemplate)System.Windows.Markup.XamlReader.Parse("""
-        <HierarchicalDataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" ItemsSource="{Binding Children}">
-          <StackPanel Orientation="Horizontal" Opacity="{Binding Dim}" Background="Transparent">
-            <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay}" IsEnabled="{Binding IsEnabled}" VerticalAlignment="Center" Margin="0,0,4,0"/>
-            <TextBlock Text="&#xE8B7;" FontFamily="Segoe MDL2 Assets" Visibility="{Binding FolderIconVisibility}" VerticalAlignment="Center" Margin="0,0,4,0"/>
-            <Image Source="{Binding Thumbnail}" MaxWidth="44" Height="22" Stretch="Uniform" Visibility="{Binding ThumbVisibility}" Margin="0,0,4,0" RenderOptions.BitmapScalingMode="HighQuality"/>
-            <TextBlock Text="{Binding Label}" VerticalAlignment="Center"/>
-          </StackPanel>
-        </HierarchicalDataTemplate>
-        """);
+    /// <summary>右の欄に入れる。コマ自身・選べない要素（相手のいる反転用）・すでに入っているものは入れない。</summary>
+    void Add(PsdLayer layer)
+    {
+        if (layer == Target || IsDisabledLayer(layer, _disabled)) return;
+        var existing = _links.FirstOrDefault(l => l.Layer == layer);
+        if (existing != null) { _list.SelectedItem = existing; return; }
+        var item = new PickedItem { Layer = layer, Thumb = Thumb };
+        _links.Add(item);
+        _list.SelectedItem = item;
+    }
+
+    protected override void OnPick(PsdLayer layer) => Add(layer);
+
+    protected override void RemovePicked(PickedItem item) => _links.Remove(item);
 }

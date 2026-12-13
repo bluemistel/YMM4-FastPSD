@@ -17,6 +17,17 @@ public sealed class FastPsdTachiePlugin : ITachiePlugin
     /// </summary>
     public YukkuriMovieMaker.Plugin.PluginDetailsAttribute? Details => new() { AuthorName = "Tebasaki", ContentId = "sm47054167" };
 
+    /// <summary>
+    /// プラグインポータルの更新の確認（v1.4.4）。YMM4 v4.58.0.0 のプラグインポータル（コミュニティプラグインの PluginUpdateChecker）は、
+    /// 入っているプラグインの IPlugin.Updater を読み、その PluginUrl（https://github.com/tebasaki-bsg/YMM4-FastPSD）が
+    /// プラグイン一覧（manjubox.net の ymm4plugins.yml）の URL と合うものについて、GitHub の Releases（manjubox.net が巡回したもの）の
+    /// 最新の版と、この DLL の AssemblyInformationalVersion（csproj の Version）を比べ、更新があれば知らせてダウンロードできるようにする。
+    /// 一覧に載っていない・Release がないあいだは、何も起きない。
+    /// </summary>
+    public YukkuriMovieMaker.Plugin.Update.IPluginUpdater Updater => UpdaterInstance;
+
+    static readonly YukkuriMovieMaker.Plugin.Update.GitHubReleasesPluginUpdater<FastPsdTachiePlugin> UpdaterInstance = new("tebasaki-bsg", "YMM4-FastPSD");
+
     public ITachieCharacterParameter CreateCharacterParameter() => new FastPsdCharacterParameter();
 
     public ITachieItemParameter CreateItemParameter() => new FastPsdItemParameter();
