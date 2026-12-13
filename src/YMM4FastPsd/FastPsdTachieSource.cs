@@ -8,6 +8,8 @@ using YMM4FastPsd.Parameters;
 using YMM4FastPsd.Rendering;
 using YukkuriMovieMaker.Commons;
 using YukkuriMovieMaker.Player.Video;
+using YukkuriMovieMaker.Project;
+using YukkuriMovieMaker.Project.Items;
 using YukkuriMovieMaker.Plugin.Tachie;
 
 namespace YMM4FastPsd;
@@ -61,19 +63,23 @@ internal sealed class FastPsdTachieSource : ITachieSource2
         var ip = desc.Tachie?.ItemParameter as FastPsdItemParameter;
         var allFaces = (desc.Tachie?.Faces ?? []).OrderBy(f => f.Layer).ToList();
         var faces = allFaces.Where(f => f.FaceParameter is FastPsdFaceParameter).Select(f => (FastPsdFaceParameter)f.FaceParameter).ToList();
+        // 「表情を継続」（v1.4.0）：今の時刻に「表情を変更」オンのアイテムがないときだけ、タイムラインから探す
+        var continued = faces.Any(f => f.ChangeFace) ? null : FindContinued(desc);
 
         // 渡されたアイテムの組み合わせが変わったときだけ記録する
         var sig = $"{FastPsdLog.Id(desc.Tachie?.CharacterParameter)}|{FastPsdLog.Id(desc.Tachie?.ItemParameter)}|" +
                   $"{(ip?.OverridesJson ?? "").GetHashCode():X}|" +
-                  string.Join(",", allFaces.Select(f => $"L{f.Layer}:{FastPsdLog.Id(f.FaceParameter)}:{((f.FaceParameter as FastPsdFaceParameter)?.OverridesJson ?? "").GetHashCode():X}"));
+                  string.Join(",", allFaces.Select(f => $"L{f.Layer}:{FastPsdLog.Id(f.FaceParameter)}:{((f.FaceParameter as FastPsdFaceParameter)?.OverridesJson ?? "").GetHashCode():X}:{((f.FaceParameter as FastPsdFaceParameter)?.ChangeFace == true ? "変更" : "-")}")) +
+                  $"|継続={FastPsdLog.Id(continued)}";
         if (sig != _lastInputSignature)
         {
             _lastInputSignature = sig;
             FastPsdLog.Info($"描画の入力が変化 source={FastPsdLog.Id(this)} character={FastPsdLog.Id(desc.Tachie?.CharacterParameter)} item={FastPsdLog.Id(desc.Tachie?.ItemParameter)} 立ち絵差分{ip?.OverridesJson.Length ?? 0}文字 声={desc.VoiceVolume:F2} " +
-                $"faces=[{string.Join(", ", allFaces.Select(f => $"レイヤー{f.Layer} {FastPsdLog.Id(f.FaceParameter)}{(f.FaceParameter is FastPsdFaceParameter fp ? $" 差分{fp.OverridesJson.Length}文字" : " ※本プラグイン以外の表情")}"))}]");
+                $"faces=[{string.Join(", ", allFaces.Select(f => $"レイヤー{f.Layer} {FastPsdLog.Id(f.FaceParameter)}{(f.FaceParameter is FastPsdFaceParameter fp ? $" 差分{fp.OverridesJson.Length}文字{(fp.ChangeFace ? " 表情を変更" : "")}{(fp.KeepFace ? " 表情を継続" : "")}" : " ※本プラグイン以外の表情")}"))}]" +
+                (continued != null ? $" 継続中の表情={FastPsdLog.Id(continued)}（差分{continued.OverridesJson.Length}文字）" : ""));
         }
         bool record = LipSyncRecorder.Enabled;
-        var r = UpdateCore(cp, ip, faces, desc.VoiceVolume, ToVowel(desc.MouthShape), desc.ItemPosition.Frame, desc.FPS, record);
+        var r = UpdateCore(cp, ip, faces, continued, desc.VoiceVolume, ToVowel(desc.MouthShape), desc.ItemPosition.Frame, desc.FPS, record);
         if (record)
         {
             var facesText = string.Join(" ", allFaces.Select(f =>
@@ -161,7 +167,7 @@ internal sealed class FastPsdTachieSource : ITachieSource2
         var cp = characterParameter as FastPsdCharacterParameter;
         long frame = YukkuriMovieMaker.Commons.FrameTime.TimeToFrame(tachieTime, fps);
         bool record = LipSyncRecorder.Enabled;
-        var r = UpdateCore(cp, itemParameter as FastPsdItemParameter, faces, kuchipaku, Vowel.Silent, frame, fps, record);
+        var r = UpdateCore(cp, itemParameter as FastPsdItemParameter, faces, null, kuchipaku, Vowel.Silent, frame, fps, record);
         if (record)
             _lipRecorder.Record(MakeRow(true, frame, YukkuriMovieMaker.Commons.FrameTime.TimeToFrame(tachieLength, fps), fps, kuchipaku, "-",
                 faceParameter is FastPsdFaceParameter f
@@ -169,7 +175,7 @@ internal sealed class FastPsdTachieSource : ITachieSource2
                     : "-", r), () => Header(cp, r));
     }
 
-    CoreResult UpdateCore(FastPsdCharacterParameter? cp, FastPsdItemParameter? ip, List<FastPsdFaceParameter> faces,
+    CoreResult UpdateCore(FastPsdCharacterParameter? cp, FastPsdItemParameter? ip, List<FastPsdFaceParameter> faces, FastPsdFaceParameter? continued,
         double voiceVolume, Vowel vowel, long itemFrame, int fps, bool traceLip)
     {
         var path = cp?.FilePath;
@@ -217,26 +223,30 @@ internal sealed class FastPsdTachieSource : ITachieSource2
         // ---- 表示状態の計算 ----
         var (settingsFile, settingsVersion) = SettingsStore.Get(path);
         var set = settingsFile.Find(cp!.SettingSetId);
-        // 表情・ボイスアイテムがあるときは、レイヤーを変更した（差分のある）アイテムのうち一番上（レイヤー番号が大きい）のものだけを使い、
-        // 立ち絵アイテムの差分は使わない（PSDの保存状態＋そのアイテムの差分。そのアイテムのレイヤー欄の表示と同じになる）。
-        // レイヤーを変更していない表情・ボイスアイテム（ふつうのボイスアイテムなど）は、レイヤーについてはないものとして扱う
-        // （標準のPSD立ち絵で、表情の「有効」をオンにしていないときと同じ）。
-        // 「口パク」の指定は、レイヤーを使うアイテムのものに従う（レイヤー側を優先）。
-        // レイヤーを変更した表情・ボイスアイテムがないときは、既定（音量優先）以外を選んだ一番上のアイテムに従う。
-        // ルール（「*」「!」「:flip」・フォルダのクリッピング）も、レイヤーを使うアイテムのものに従う。
-        // 「反転」はレイヤーを使うアイテムのもの。レイヤーを変更した表情・ボイスアイテムがないときは、
-        // 「なし」以外を選んだ一番手前の表情・ボイスアイテム、それもなければ立ち絵アイテム。
+        // 表情に使うアイテム（v1.4.0）：「表情を変更」がオンの表情・ボイスアイテムのうち一番上（レイヤー番号が大きい）のもの。
+        // なければ、「表情を継続」で続いている表情（continued。FindContinued で探す）。どちらもなければ立ち絵アイテム。
+        // 表情に使うアイテムがあるときは、立ち絵アイテムの差分は使わない（PSDの保存状態＋そのアイテムの差分。
+        // そのアイテムのレイヤー欄の表示と同じになる。差分を変えていなければ PSD の保存状態）。
+        // 「表情を変更」がオフのアイテムは、レイヤーについてはないものとして扱う（v1.3.1 までの「差分を変えていないアイテム」と同じ）。
+        // 「口パク」「反転」・ルール（「*」「!」「:flip」・フォルダのクリッピング）は、表情に使うアイテムのものに従う（継続中も。ユーザーの選択）。
+        // 表情に使うアイテムがないときは、口パクは既定（音量優先）以外を選んだ一番上のアイテム、反転は「なし」以外を選んだ
+        // 一番手前のアイテム、それもなければ立ち絵アイテム。ルールは立ち絵アイテムのもの。
         var overrides = new List<LayerOverrides>(1);
         var mouth = MouthMode.VolumePriority;
         var modeOnly = MouthMode.VolumePriority;
         FlipSetting? flipOnly = null;
-        FastPsdFaceParameter? layerFace = null;
-        foreach (var f in faces) // レイヤー番号の小さい順
+        FastPsdFaceParameter? layerFace = FaceSelection.PickActive(faces.Select((f, i) => (f, i, f.ChangeFace))); // faces はレイヤー番号の小さい順
+        foreach (var f in faces)
         {
             var m = f.GetMouthMode();
-            if (!f.GetOverrides().IsEmpty) layerFace = f;
             if (m != MouthMode.VolumePriority) modeOnly = m;
             if (f.Flip != FlipSetting.None) flipOnly = f.Flip;
+        }
+        bool isContinued = false;
+        if (layerFace == null && continued != null)
+        {
+            layerFace = continued;
+            isContinued = true;
         }
         bool usesBase = false;
         ILayerOptionsOwner? optionsOwner;
@@ -305,12 +315,65 @@ internal sealed class FastPsdTachieSource : ITachieSource2
         _lastSettingsVersion = settingsVersion;
         _lastBake = bake;
         _hasState = true;
-        FastPsdLog.Info($"合成し直し source={FastPsdLog.Id(this)} {how} {(usesBase ? "立ち絵アイテムの差分" : layerFace != null ? $"表情・ボイスの差分（{faces.Count}件中、差分のある一番上）" : "差分なし")}{(flip != FlipMode.None ? $" 反転={flip}" : "")} 描画{plan?.Layers.Count ?? 0}枚 " +
+        FastPsdLog.Info($"合成し直し source={FastPsdLog.Id(this)} {how} {(usesBase ? "立ち絵アイテムの差分" : isContinued ? "継続中の表情の差分" : layerFace != null ? $"表情・ボイスの差分（{faces.Count}件中、「表情を変更」がオンの一番上）" : "差分なし")}{(flip != FlipMode.None ? $" 反転={flip}" : "")} 描画{plan?.Layers.Count ?? 0}枚 " +
             $"合計{sw.Elapsed.TotalMilliseconds:F1}ms 状態={state.Hash:X}");
         return new CoreResult(state, set, mouth, how != "失敗");
     }
 
     void ShowEmpty() => _out.ShowEmpty();
+
+    /// <summary>タイムラインを読めなかったことを、ログに1回だけ書くための印</summary>
+    static int _continuedErrorLogged;
+
+    /// <summary>
+    /// 「表情を継続」（v1.4.0）で続ける表情を、タイムラインのアイテムから探す。なければ null。
+    /// YMM4 が立ち絵に渡すのは今の時刻の表情・ボイスアイテムだけなので、終わったアイテムは
+    /// TimelineSourceDescription.Scenes（中身は public の Scene）と SceneId から今のシーンのタイムラインを引いて探す（公開された部品だけ）。
+    /// 対象は YMM4 が表情に使うものと同じ：同じキャラ（参照が同じ）、非表示でない、非表示のレイヤーにない、表情・ボイスアイテム。
+    /// 選び方は FaceSelection.PickContinued（同じ立ち絵アイテムの範囲で最後に終わった「表情を変更」オンのもの）。
+    /// その時刻とタイムラインの中身だけで決まり、前のフレームの結果は使わない。
+    /// </summary>
+    static FastPsdFaceParameter? FindContinued(TachieSourceDescription desc)
+    {
+        try
+        {
+            var itemParameter = desc.Tachie?.ItemParameter;
+            if (itemParameter == null || desc.Scenes == null) return null;
+            var sceneId = desc.SceneId;
+            Timeline? timeline = null;
+            foreach (var s in desc.Scenes)
+                if (s is Scene scene && scene.ID == sceneId) { timeline = scene.Timeline; break; }
+            if (timeline == null) return null;
+            var items = timeline.Items;
+            TachieItem? tachie = null;
+            foreach (var it in items)
+                if (it is TachieItem ti && ReferenceEquals(ti.TachieItemParameter, itemParameter)) { tachie = ti; break; }
+            if (tachie == null) return null;
+            var character = tachie.Character;
+            var visibles = timeline.LayerSettings.IsVisibles;
+            var candidates = new List<FaceCandidate<FastPsdFaceParameter>>();
+            foreach (var it in items)
+            {
+                Character? c;
+                ITachieFaceParameter? p;
+                switch (it)
+                {
+                    case VoiceItem v: c = v.Character; p = v.TachieFaceParameter; break;
+                    case TachieFaceItem f: c = f.Character; p = f.TachieFaceParameter; break;
+                    default: continue;
+                }
+                if (!ReferenceEquals(c, character) || p is not FastPsdFaceParameter fp || it.IsHidden || !visibles[it.Layer]) continue;
+                candidates.Add(new FaceCandidate<FastPsdFaceParameter>(fp, it.Layer, it.Frame, (long)it.Frame + it.Length, fp.ChangeFace, fp.KeepFace));
+            }
+            return FaceSelection.PickContinued(candidates, tachie.Frame, desc.TimelinePosition.Frame);
+        }
+        catch (Exception ex)
+        {
+            if (Interlocked.Exchange(ref _continuedErrorLogged, 1) == 0)
+                FastPsdLog.Error("「表情を継続」のためにタイムラインを読めませんでした（継続は使わずに表示します）", ex);
+            return null;
+        }
+    }
 
     void ReleaseEntry()
     {

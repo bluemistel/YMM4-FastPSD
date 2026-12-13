@@ -122,6 +122,12 @@ public sealed class BlinkSetting
     public bool RandomInterval { get; set; } = true;
     public double IntervalMinSeconds { get; set; } = 1.0;
     public double IntervalMaxSeconds { get; set; } = 2.0;
+    /// <summary>
+    /// 連動差分（v1.4.1）：コマのキー → そのコマと一緒にオン・オフする要素のキー。
+    /// そのコマが出ているときはオン、同じ目パチのほかのコマが出ているときはオフ（「!」「*」ルールは見ない）。
+    /// 目パチが止まっている（対象がオフ）ときは触らない。古いファイルにはなく、空として読む。
+    /// </summary>
+    public Dictionary<string, List<string>> FrameLinks { get; set; } = [];
 }
 
 /// <summary>キャラごとの設定セット（同じPSDを使う別キャラとは共有しない）</summary>

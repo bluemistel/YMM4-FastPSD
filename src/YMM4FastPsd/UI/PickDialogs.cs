@@ -56,6 +56,16 @@ internal sealed class PickedItem : INotifyPropertyChanged
     /// <summary>番号や「あ」などの欄の名前</summary>
     public string Label { get => _label; set { if (_label != value) { _label = value; OnChanged(); } } }
 
+    // ---- 連動差分（v1.4.1。目パチのコマだけ） ----
+    List<string> _links = [];
+    /// <summary>このコマと一緒にオン・オフする要素のキー（PSD の順）</summary>
+    public List<string> Links { get => _links; set { _links = value; OnChanged(); OnChanged(nameof(LinkText)); } }
+    /// <summary>「差分を追加」を押したとき（null なら、ボタンを出さない）</summary>
+    public System.Windows.Input.ICommand? AddLinkCommand { get; init; }
+    public Visibility LinkVisibility => AddLinkCommand == null ? Visibility.Collapsed : Visibility.Visible;
+    /// <summary>連動差分の件数（ユーザーの選択。中身は「差分を追加」の画面で見る）</summary>
+    public string LinkText => _links.Count == 0 ? "" : $"連動 {_links.Count}";
+
     public event PropertyChangedEventHandler? PropertyChanged;
     void OnChanged([CallerMemberName] string? n = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(n));
 }
@@ -256,6 +266,10 @@ internal abstract class LayerPickDialogBase : Window
             <TextBlock Text="{Binding Label}" MinWidth="34" VerticalAlignment="Center" Opacity="0.8" DockPanel.Dock="Left"/>
             <TextBlock Text="&#xE8B7;" FontFamily="Segoe MDL2 Assets" Visibility="{Binding FolderIconVisibility}" VerticalAlignment="Center" Margin="0,0,6,0" DockPanel.Dock="Left"/>
             <Image Source="{Binding Thumbnail}" Width="32" Height="32" Visibility="{Binding ThumbVisibility}" Margin="0,0,6,0" RenderOptions.BitmapScalingMode="HighQuality" DockPanel.Dock="Left"/>
+            <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center" Visibility="{Binding LinkVisibility}" Margin="6,0,2,0">
+              <TextBlock Text="{Binding LinkText}" VerticalAlignment="Center" Opacity="0.8" Margin="0,0,6,0"/>
+              <Button Content="差分を追加" Command="{Binding AddLinkCommand}" Padding="6,1,6,1" VerticalAlignment="Center" ToolTip="このコマと一緒にオン・オフする差分（白目など）を選びます。このコマが出ているときはオン、ほかのコマが出ているときはオフになります（「!」「*」ルールは無視）"/>
+            </StackPanel>
             <StackPanel VerticalAlignment="Center">
               <TextBlock Text="{Binding Name}"/>
               <TextBlock Text="{Binding Path}" FontSize="10" Opacity="0.6"/>
@@ -295,6 +309,10 @@ internal sealed class FrameSetupDialog : LayerPickDialogBase
     PickedItem? _listDragItem;
 
     public List<string> Frames => _frames.Where(f => f.Layer != null).Select(f => f.Layer!.Key).ToList();
+    /// <summary>連動差分（v1.4.1。目パチだけ）。連動差分のあるコマだけを入れる。</summary>
+    public Dictionary<string, List<string>> FrameLinks => _frames.Where(f => f.Layer != null && f.Links.Count > 0)
+        .GroupBy(f => f.Layer!.Key).ToDictionary(g => g.Key, g => g.First().Links.ToList());
+    readonly IReadOnlySet<int>? _disabledSet;
     public int FrameLength { get; private set; } = 1;
     public bool RandomInterval { get; private set; } = true;
     public double IntervalMin { get; private set; } = 1;
@@ -304,16 +322,23 @@ internal sealed class FrameSetupDialog : LayerPickDialogBase
         BlinkSetting? currentBlink, Func<PsdLayer, ImageSource?> thumb, IReadOnlySet<int>? disabled = null) : base(psd, target, thumb, disabled)
     {
         _blink = blink;
+        _disabledSet = disabled;
         Title = (blink ? "目パチの設定 - " : "口パクの設定 - ") + target.Name;
         Width = 760;
         Height = blink ? 680 : 600;
 
         foreach (var key in currentFrames)
-            if (psd.ByKey.TryGetValue(key, out var l)) _frames.Add(new PickedItem { Layer = l, Thumb = thumb });
+            if (psd.ByKey.TryGetValue(key, out var l))
+            {
+                var item = NewItem(l);
+                if (blink && currentBlink?.FrameLinks?.TryGetValue(key, out var links) == true)
+                    item.Links = links.Where(psd.ByKey.ContainsKey).ToList(); // PSD から消えた要素は落とす
+                _frames.Add(item);
+            }
         // 新しく設定するときは、右クリックした差分を一番上（開いた目・開いた口のコマ）に入れておく（v1.2.0。ユーザーの依頼）。
         // 設定済みのものを変更するときは、今の設定のまま開く。選べない要素（相手のいる反転用）は入れない。
         if (_frames.Count == 0 && !IsDisabledLayer(target, disabled))
-            _frames.Add(new PickedItem { Layer = target, Thumb = thumb });
+            _frames.Add(NewItem(target));
         Renumber();
 
         var root = new DockPanel { Margin = new Thickness(12) };
@@ -464,7 +489,7 @@ internal sealed class FrameSetupDialog : LayerPickDialogBase
         }
         else
         {
-            var item = new PickedItem { Layer = layer, Thumb = Thumb };
+            var item = NewItem(layer);
             _frames.Insert(Math.Clamp(index, 0, _frames.Count), item);
             _list.SelectedItem = item;
         }
@@ -472,6 +497,26 @@ internal sealed class FrameSetupDialog : LayerPickDialogBase
     }
 
     protected override void OnPick(PsdLayer layer) => Insert(layer, _frames.Count);
+
+    /// <summary>右の欄の1つを作る。目パチなら「差分を追加」ボタンを付ける（v1.4.1）。</summary>
+    PickedItem NewItem(PsdLayer layer)
+    {
+        PickedItem? item = null;
+        item = new PickedItem
+        {
+            Layer = layer,
+            Thumb = Thumb,
+            AddLinkCommand = _blink ? new RelayCommand(() => EditLinks(item!)) : null,
+        };
+        return item;
+    }
+
+    void EditLinks(PickedItem item)
+    {
+        if (item.Layer == null) return;
+        var d = new LinkPickDialog(Psd, item.Layer, item.Links, Thumb, _disabledSet) { Owner = this };
+        if (d.ShowDialog() == true) item.Links = d.Result;
+    }
 
     protected override void RemovePicked(PickedItem item)
     {
@@ -678,4 +723,115 @@ internal sealed class VowelSetupDialog : LayerPickDialogBase
         }
         return true;
     }
+}
+
+/// <summary>押したときに処理を呼ぶだけのコマンド（データテンプレートのボタン用）</summary>
+internal sealed class RelayCommand(Action run) : System.Windows.Input.ICommand
+{
+    public event EventHandler? CanExecuteChanged { add { } remove { } }
+    public bool CanExecute(object? parameter) => true;
+    public void Execute(object? parameter) => run();
+}
+
+/// <summary>連動差分の一覧の1行（チェックで選ぶ）</summary>
+internal sealed class LinkNode : INotifyPropertyChanged
+{
+    public required PsdLayer Layer { get; init; }
+    public string Label => Layer.Name;
+    public ObservableCollection<LinkNode> Children { get; } = [];
+    public ImageSource? Thumbnail { get; init; }
+    public Visibility FolderIconVisibility => Layer.IsGroup ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility ThumbVisibility => !Layer.IsGroup ? Visibility.Visible : Visibility.Collapsed;
+    /// <summary>選べない要素（このコマ自身・相手のいる反転用の要素とその中身）</summary>
+    public bool IsEnabled { get; init; } = true;
+    public double Dim => IsEnabled ? 1.0 : 0.35;
+
+    bool _isChecked;
+    public bool IsChecked { get => _isChecked; set { if (_isChecked != value) { _isChecked = value; OnChanged(); } } }
+    bool _isExpanded;
+    public bool IsExpanded { get => _isExpanded; set { if (_isExpanded != value) { _isExpanded = value; OnChanged(); } } }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    void OnChanged([CallerMemberName] string? n = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(n));
+}
+
+/// <summary>
+/// 目パチのコマの「差分を追加」の画面（v1.4.1）。PSD 全体の一覧からチェックで選ぶ（複数可・外すのもここで。ユーザーの選択）。
+/// 選んだ要素は、そのコマが出ているときはオン、同じ目パチのほかのコマが出ているときはオフになる。
+/// </summary>
+internal sealed class LinkPickDialog : Window
+{
+    readonly List<LinkNode> _all = [];
+    /// <summary>チェックを付けた要素のキー（PSD の上からの順）</summary>
+    public List<string> Result => _all.Where(n => n.IsChecked).Select(n => n.Layer.Key).ToList();
+
+    public LinkPickDialog(PsdFile psd, PsdLayer frame, IReadOnlyList<string> current, Func<PsdLayer, ImageSource?> thumb, IReadOnlySet<int>? disabled)
+    {
+        Title = "連動させる差分 - " + frame.Name;
+        Width = 460;
+        Height = 600;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        ShowInTaskbar = false;
+        ResizeMode = ResizeMode.CanResizeWithGrip;
+
+        var checkedKeys = current.ToHashSet(StringComparer.Ordinal);
+        // チェックの付いた要素とコマの場所まで開いておく
+        var expand = new HashSet<PsdLayer>();
+        foreach (var k in current.Append(frame.Key))
+            if (psd.ByKey.TryGetValue(k, out var l))
+                for (var p = l.Parent; p != null; p = p.Parent) expand.Add(p);
+
+        LinkNode Node(PsdLayer l, bool parentDisabled)
+        {
+            bool off = parentDisabled || (disabled?.Contains(l.Index) ?? false);
+            var n = new LinkNode
+            {
+                Layer = l,
+                Thumbnail = l.IsGroup ? null : thumb(l),
+                IsEnabled = !off && l != frame,
+                IsChecked = checkedKeys.Contains(l.Key),
+                IsExpanded = expand.Contains(l),
+            };
+            _all.Add(n);
+            foreach (var c in l.Children) n.Children.Add(Node(c, off));
+            return n;
+        }
+        var roots = psd.Roots.Select(l => Node(l, false)).ToList();
+
+        var root = new DockPanel { Margin = new Thickness(12) };
+        var help = new TextBlock
+        {
+            Text = $"「{frame.Name}」と一緒にオン・オフする差分（白目など）にチェックを付けてください。このコマが出ているときはオン、同じ目パチのほかのコマが出ているときはオフになります。「!」「*」ルールは無視し、自分の位置に描きます（親フォルダのオン・オフは変えません）。",
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 8),
+        };
+        DockPanel.SetDock(help, Dock.Top);
+        root.Children.Add(help);
+        var buttons = InputDialog.Buttons(this, () => true);
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        root.Children.Add(buttons);
+
+        var tree = new TreeView { ItemTemplate = LinkTemplate(), ItemsSource = roots };
+        VirtualizingPanel.SetIsVirtualizing(tree, true);
+        VirtualizingPanel.SetVirtualizationMode(tree, VirtualizationMode.Recycling);
+        Loaded += (_, _) =>
+        {
+            var style = new Style(typeof(TreeViewItem), TryFindResource(typeof(TreeViewItem)) as Style);
+            style.Setters.Add(new Setter(TreeViewItem.IsExpandedProperty, new System.Windows.Data.Binding(nameof(LinkNode.IsExpanded)) { Mode = System.Windows.Data.BindingMode.TwoWay }));
+            tree.ItemContainerStyle = style;
+        };
+        root.Children.Add(tree);
+        Content = root;
+    }
+
+    static HierarchicalDataTemplate LinkTemplate() => (HierarchicalDataTemplate)System.Windows.Markup.XamlReader.Parse("""
+        <HierarchicalDataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" ItemsSource="{Binding Children}">
+          <StackPanel Orientation="Horizontal" Opacity="{Binding Dim}" Background="Transparent">
+            <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay}" IsEnabled="{Binding IsEnabled}" VerticalAlignment="Center" Margin="0,0,4,0"/>
+            <TextBlock Text="&#xE8B7;" FontFamily="Segoe MDL2 Assets" Visibility="{Binding FolderIconVisibility}" VerticalAlignment="Center" Margin="0,0,4,0"/>
+            <Image Source="{Binding Thumbnail}" MaxWidth="44" Height="22" Stretch="Uniform" Visibility="{Binding ThumbVisibility}" Margin="0,0,4,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+            <TextBlock Text="{Binding Label}" VerticalAlignment="Center"/>
+          </StackPanel>
+        </HierarchicalDataTemplate>
+        """);
 }

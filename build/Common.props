@@ -5,12 +5,12 @@
   -->
   <PropertyGroup>
     <!--
-      .NET の版。YMM4 本体が使う版に合わせる（YMM4 v4.57 は .NET 10）。
-      YMM4 が .NET 11 に移ったら、ここを 11.0 に書き換えるだけでよい。
-      試しに別の版でビルドするときは -p:FastPsdDotNetVersion=11.0 のように指定できる（コマンドラインの指定が優先される）。
-      注意: 11.0 でビルドした DLL は、.NET 10 の YMM4 では動かない。
+      .NET の版。YMM4 本体が使う版に合わせる（YMM4 v4.58.0.0 から .NET 11。v1.3.0 で 10.0 から変えた）。
+      YMM4 がさらに新しい .NET に移ったら、ここを書き換えるだけでよい。
+      試しに別の版でビルドするときは -p:FastPsdDotNetVersion=10.0 のように指定できる（コマンドラインの指定が優先される）。
+      注意: 11.0 でビルドした DLL は、.NET 10 の YMM4（v4.57 以前）では動かない。
     -->
-    <FastPsdDotNetVersion Condition="'$(FastPsdDotNetVersion)' == ''">10.0</FastPsdDotNetVersion>
+    <FastPsdDotNetVersion Condition="'$(FastPsdDotNetVersion)' == ''">11.0</FastPsdDotNetVersion>
     <!-- Windows SDK の版（プラグイン本体の通常のビルドだけで使う） -->
     <FastPsdWindowsSdkVersion Condition="'$(FastPsdWindowsSdkVersion)' == ''">10.0.19041.0</FastPsdWindowsSdkVersion>
   </PropertyGroup>

@@ -31,7 +31,7 @@ public sealed class StateInput
     public RuleOptions Rules { get; init; } = new();
     public SettingSet? Settings { get; init; }
     /// <summary>
-    /// 上書きの列（後の方が優先）。YMM4 では1つだけ渡す: レイヤーを変更した表情・ボイスアイテムがあればその一番上、なければ立ち絵アイテム。
+    /// 上書きの列（後の方が優先）。YMM4 では1つだけ渡す: 表情に使う表情・ボイスアイテム（FaceSelection）があればそれ、なければ立ち絵アイテム。
     /// </summary>
     public IReadOnlyList<LayerOverrides> Overrides { get; init; } = [];
     public MouthMode Mouth { get; init; } = MouthMode.VolumePriority;
@@ -76,6 +76,18 @@ public sealed class VisibilityState
     public IReadOnlyList<LipTrace>? LipTrace { get; init; }
     /// <summary>反転用への入れ替えの前の Visible（入れ替えたときだけ。レイヤー欄で通常用の状態を見せるのに使う）</summary>
     public bool[]? BeforeFlip { get; init; }
+
+    /// <summary>
+    /// 口パク・目パチのコマを、対象の位置に描く入れ替え（v1.3.1）。キーは対象（描く位置）、値はコマ（PsdFile.All の Index）。
+    /// 対象と別のフォルダにあるコマだけが入る（対象と同じフォルダ・対象の中のコマは、今までどおり自分の位置に描く）。
+    /// コマ自身の親フォルダのオン・オフや効果は使わない。入れ替えがなければ null。
+    /// </summary>
+    public IReadOnlyDictionary<int, int>? Substitutes { get; init; }
+    /// <summary>入れ替えたコマとその中身について「コマを一番上とみなしたときに表示されるか」（Substitutes があるときだけ）</summary>
+    public bool[]? SubstituteVisible { get; init; }
+
+    /// <summary>実際に描かれるか（自分の位置で、または対象の位置への入れ替えで）</summary>
+    public bool IsShown(int index) => EffectiveVisible[index] || (SubstituteVisible?[index] ?? false);
 }
 
 public static class StateResolver
@@ -116,6 +128,7 @@ public static class StateResolver
 
         // 4) 口パク・目パチ（対象の差分が実際に表示されているときだけ）
         var s = input.Settings;
+        var subs = new Dictionary<int, int>();
         var lipTrace = input.TraceLip ? new List<LipTrace>() : null;
         if (s != null)
         {
@@ -175,7 +188,7 @@ public static class StateResolver
                     continue;
                 }
                 int open = LipFrameIndex(lip.Frames.Count, input.Mouth, input.VoiceVolume, s.LipSensitivityPercent);
-                ctx.ShowOnlyFrame(lip.Frames, lip.Frames.Count - 1 - open); // コマは開→閉の順
+                ctx.ShowFrame(lip.TargetKey, lip.Frames, lip.Frames.Count - 1 - open, subs); // コマは開→閉の順
                 lipTrace?.Add(new LipTrace(lip.TargetKey, lip.Frames.Count, true, open, lip.Frames[lip.Frames.Count - 1 - open]));
             }
 
@@ -193,16 +206,33 @@ public static class StateResolver
                     continue;
                 }
                 var (key, used) = VowelMouth(psd, vowel, input.Mouth, input.VoiceVolume, input.Vowel);
-                if (key != null) ctx.ShowOnlyFrame(frames, frames.IndexOf(key));
+                if (key != null) ctx.ShowFrame(vowel.TargetKey, frames, frames.IndexOf(key), subs);
                 lipTrace?.Add(new LipTrace(vowel.TargetKey, frames.Count, true, LipTrace.VowelOpenMarker, key, used));
             }
 
+            // 連動差分（v1.4.1。目パチだけ）：出ているコマの連動差分はオン、ほかのコマの連動差分はオフ。
+            // 「!」「*」ルールは見ない（ルールのあとで直接決める）。自分の位置に描く（親フォルダは変えない）。
+            // 同じ要素が、どこかでオン・どこかでオフになったときはオン（ユーザーの選択）。
+            HashSet<int>? linkOn = null, linkOff = null;
             foreach (var blink in s.Blinks)
             {
                 if (blink.Frames.Count < 2 || !On(blink.TargetKey)) continue;
                 int idx = BlinkFrameIndex(blink, input.ItemFrame, input.Fps, input.BlinkSeed);
-                ctx.ShowOnlyFrame(blink.Frames, idx);
+                ctx.ShowFrame(blink.TargetKey, blink.Frames, idx, subs);
+                if (blink.FrameLinks is not { Count: > 0 } links) continue;
+                for (int i = 0; i < blink.Frames.Count; i++)
+                {
+                    if (!links.TryGetValue(blink.Frames[i], out var keys)) continue;
+                    foreach (var k in keys)
+                        if (psd.ByKey.TryGetValue(k, out var linked))
+                            (i == idx ? linkOn ??= [] : linkOff ??= []).Add(linked.Index);
+                }
             }
+            if (linkOff != null)
+                foreach (var i in linkOff)
+                    if (linkOn == null || !linkOn.Contains(i)) vis[i] = false;
+            if (linkOn != null)
+                foreach (var i in linkOn) vis[i] = true;
         }
 
         // 5) 反転: 表示中の通常用を反転用に入れ替える（口パク・目パチのあと。フォルダは中身のオン・オフも写す）
@@ -217,6 +247,17 @@ public static class StateResolver
                 vis[pair.Flipped.Index] = true;
                 vis[pair.Normal.Index] = false;
             }
+            // 対象の位置に描くコマも、反転用があれば入れ替える（コマ自身は自分の位置では非表示なので、上では入れ替わらない）
+            if (subs.Count > 0)
+                foreach (var pair in flipMap.Pairs)
+                {
+                    if (!pair.UsedBy(input.Flip)) continue;
+                    foreach (var k in subs.Where(x => x.Value == pair.Normal.Index).Select(x => x.Key).ToList())
+                    {
+                        FlipMap.CopyChildren(psd, vis, pair.Normal, pair.Flipped);
+                        subs[k] = pair.Flipped.Index;
+                    }
+                }
         }
 
         var eff = new bool[all.Count];
@@ -227,7 +268,25 @@ public static class StateResolver
             eff[l.Index] = e;
             if (e) hash = (hash ^ (ulong)(l.Index + 1)) * 1099511628211UL;
         }
-        return new VisibilityState { Visible = vis, EffectiveVisible = eff, Hash = hash, LipTrace = lipTrace, BeforeFlip = beforeFlip };
+
+        // 対象の位置に描くコマ: コマを一番上とみなして、コマとその中身が表示されるかを求める
+        bool[]? subVis = null;
+        if (subs.Count > 0)
+        {
+            subVis = new bool[all.Count];
+            var frameSet = new HashSet<int>(subs.Values);
+            foreach (var l in all)
+                subVis[l.Index] = frameSet.Contains(l.Index) || (l.Parent != null && subVis[l.Parent.Index] && vis[l.Index]);
+            foreach (var (slot, frame) in subs.OrderBy(x => x.Key))
+                hash = (hash ^ (((ulong)(uint)(slot + 1) << 32) | (ulong)(uint)(frame + 1))) * 1099511628211UL;
+            foreach (var l in all)
+                if (subVis[l.Index]) hash = (hash ^ (0x8000_0000_0000_0000UL | (ulong)(uint)(l.Index + 1))) * 1099511628211UL;
+        }
+        return new VisibilityState
+        {
+            Visible = vis, EffectiveVisible = eff, Hash = hash, LipTrace = lipTrace, BeforeFlip = beforeFlip,
+            Substitutes = subs.Count > 0 ? subs : null, SubstituteVisible = subVis,
+        };
     }
 
     /// <summary>
@@ -405,12 +464,31 @@ public static class StateResolver
                 if (!keep.Contains(f) && psd.ByKey.TryGetValue(f, out var l)) vis[l.Index] = false;
         }
 
-        public void ShowOnlyFrame(List<string> frames, int idx)
+        /// <summary>
+        /// コマを1つだけ表示する。コマが対象と同じフォルダか対象の中（対象自身も）なら、今までどおり自分の位置でオンにする。
+        /// 別のフォルダのコマは、自分の位置ではオンにせず、対象の位置に描く（subs に入れる。v1.3.1）。
+        /// コマ自身の親フォルダのオン・オフは関係なくなる（「動く立ち絵」の .0 / .1 のように、対象に付属するコマとして扱う）。
+        /// </summary>
+        public void ShowFrame(string targetKey, List<string> frames, int idx, Dictionary<int, int> subs)
         {
             for (int i = 0; i < frames.Count; i++)
                 if (psd.ByKey.TryGetValue(frames[i], out var l)) vis[l.Index] = false;
-            if (idx >= 0 && idx < frames.Count && psd.ByKey.TryGetValue(frames[idx], out var sel))
+            if (idx < 0 || idx >= frames.Count || !psd.ByKey.TryGetValue(frames[idx], out var sel)) return;
+            if (!psd.ByKey.TryGetValue(targetKey, out var target) || InPlace(sel, target))
+            {
                 vis[sel.Index] = true;
+                return;
+            }
+            subs[target.Index] = sel.Index;
+        }
+
+        /// <summary>コマを自分の位置に描くか（対象自身・対象と同じフォルダ・対象の中・対象を含むフォルダ）</summary>
+        static bool InPlace(PsdLayer frame, PsdLayer target)
+        {
+            if (frame == target || frame.Parent == target.Parent) return true;
+            for (var x = frame.Parent; x != null; x = x.Parent) if (x == target) return true;
+            for (var x = target.Parent; x != null; x = x.Parent) if (x == frame) return true;
+            return false;
         }
     }
 }

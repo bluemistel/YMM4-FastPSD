@@ -86,7 +86,11 @@ public static class RenderPlanner
         var warned = new HashSet<string>();
         void Warn(string w) { if (warned.Add(w)) plan.Warnings.Add(w); }
 
-        List<RenderOp> BuildSiblings(List<PsdLayer> siblingsTopDown)
+        var subs = state.Substitutes;
+
+        // eff: その並びで使う「表示されるか」。ふだんは EffectiveVisible、対象の位置に描くコマの中身は SubstituteVisible。
+        // slots: 対象の位置へのコマの入れ替え（v1.3.1）を行うか（入れ替えたコマの中ではさらに入れ替えない）
+        List<RenderOp> BuildSiblings(List<PsdLayer> siblingsTopDown, bool[] eff, bool slots)
         {
             var ops = new List<RenderOp>();
             RenderOp? baseOp = null;          // 直前の（クリッピングの土台になれる）要素
@@ -96,15 +100,14 @@ public static class RenderPlanner
             {
                 var l = siblingsTopDown[i];
                 bool clipped = l.IsClipped && (!l.IsGroup || applyFolderClipping);
-                bool visible = state.EffectiveVisible[l.Index];
 
                 if (clipped && !hasBase)
                     clipped = false; // 一番下のクリッピングは通常扱い
 
                 if (clipped)
                 {
-                    if (!baseVisible || !visible) continue;
-                    var op = BuildNode(l);
+                    if (!baseVisible) continue;
+                    var op = BuildSlot(l, eff, slots);
                     if (op == null) continue;
                     if (baseOp is not ClipOp clip)
                     {
@@ -123,8 +126,7 @@ public static class RenderPlanner
                 baseOp = null;
                 baseVisible = false;
                 hasBase = true;
-                if (!visible) continue;
-                var node = BuildNode(l);
+                var node = BuildSlot(l, eff, slots);
                 if (node == null) continue;
                 ops.Add(node);
                 baseOp = node;
@@ -134,11 +136,24 @@ public static class RenderPlanner
             return ops;
         }
 
-        RenderOp? BuildNode(PsdLayer l)
+        // 1つの位置に描くもの。自分自身（表示されていれば）と、その位置に入れ替えたコマ（あれば、その上に重ねる）。
+        // ふつう対象はコマとして非表示になっているので、コマだけになる。重なりの順番・クリッピングの関係は対象のものを使う。
+        RenderOp? BuildSlot(PsdLayer l, bool[] eff, bool slots)
+        {
+            var own = eff[l.Index] ? BuildNode(l, eff, slots) : null;
+            RenderOp? sub = null;
+            if (slots && subs != null && subs.TryGetValue(l.Index, out var fi) && (l.Parent == null || eff[l.Parent.Index]))
+                sub = BuildNode(psd.All[fi], state.SubstituteVisible!, false);
+            if (own == null) return sub;
+            if (sub == null) return own;
+            return new GroupOp { Children = [own, sub] };
+        }
+
+        RenderOp? BuildNode(PsdLayer l, bool[] eff, bool slots)
         {
             if (l.IsGroup)
             {
-                var children = BuildSiblings(l.Children);
+                var children = BuildSiblings(l.Children, eff, slots);
                 if (children.Count == 0) return null;
                 PsdLayer? mask = null;
                 if (l.HasFolderMask)
@@ -164,7 +179,7 @@ public static class RenderPlanner
             return new LayerOp { Layer = l, Opacity = l.Opacity * l.FillOpacity, Blend = l.BlendMode };
         }
 
-        plan.Ops = ResolvePassThroughMasks(Flatten(BuildSiblings(psd.Roots)));
+        plan.Ops = ResolvePassThroughMasks(Flatten(BuildSiblings(psd.Roots, state.EffectiveVisible, true)));
         return plan;
     }
 

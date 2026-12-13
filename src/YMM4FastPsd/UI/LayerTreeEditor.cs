@@ -324,6 +324,8 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
         var touched = OverridesEditor.TouchedKeys(overrides);
         var lipTargets = set?.LipSyncs.Select(s => s.TargetKey).ToHashSet() ?? [];
         var blinkTargets = set?.Blinks.Select(s => s.TargetKey).ToHashSet() ?? [];
+        // 連動差分（v1.4.1）。印は [連動]（ユーザーの選択）
+        var linked = set?.Blinks.SelectMany(b => b.FrameLinks.Values.SelectMany(v => v)).ToHashSet() ?? [];
         var vowelTargets = set?.VowelLipSyncs.Select(s => s.TargetKey).ToHashSet() ?? [];
         var sliders = set?.SliderGroups.ToHashSet() ?? [];
         bool excl = rules.Exclamation;
@@ -341,6 +343,7 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
             if (lipTargets.Contains(l.Key)) badges.Add("[口パク]");
             if (vowelTargets.Contains(l.Key)) badges.Add("[母音口パク]");
             if (blinkTargets.Contains(l.Key)) badges.Add("[目パチ]");
+            if (linked.Contains(l.Key)) badges.Add("[連動]");
             vm.Badge = string.Join(" ", badges);
         }
 
@@ -1060,6 +1063,7 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
                 {
                     TargetKey = target.Key, Frames = frames, FrameLength = dialog.FrameLength,
                     RandomInterval = dialog.RandomInterval, IntervalMinSeconds = dialog.IntervalMin, IntervalMaxSeconds = dialog.IntervalMax,
+                    FrameLinks = dialog.FrameLinks,
                 });
             }
             else

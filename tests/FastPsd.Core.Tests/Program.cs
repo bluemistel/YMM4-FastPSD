@@ -159,6 +159,43 @@ using (var psd = PsdFile.Open(rulesPath))
         Check(StateResolver.LipFrameIndex(2, MouthMode.VolumePriority, 0.05, 100) == 0 && StateResolver.LipFrameIndex(2, MouthMode.VolumePriority, 0.051, 100) == 1, "感度100%・2枚: 声0.05より大きいと開く");
     }
 
+    Console.WriteLine("[目パチの連動差分（v1.4.1）]");
+    {
+        // 目/*通常目（開）→ 目/*閉じ目（閉）。固定1秒・1コマ1フレーム → 0 フレーム目は開、31 フレーム目は閉
+        BlinkSetting B(string target, string open, string close, Dictionary<string, List<string>> links) =>
+            new() { TargetKey = target, Frames = [open, close], RandomInterval = false, IntervalMinSeconds = 1, FrameLength = 1, FrameLinks = links };
+        VisibilityState At(SettingSet set, long frame, IReadOnlyList<LayerOverrides>? ov = null) =>
+            StateResolver.Resolve(new StateInput { Psd = psd, Settings = set, Fps = 30, ItemFrame = frame, Overrides = ov ?? [] });
+        var eye = B("目/*通常目", "目/*通常目", "目/*閉じ目", new() { ["目/*通常目"] = ["!輪郭", "腕"], ["目/*閉じ目"] = ["目/*ジト目"] });
+        var set1 = new SettingSet { Blinks = [eye] };
+        var open = At(set1, 0);
+        var shut = At(set1, 31);
+        Check(V(open, "目/*通常目") && V(open, "!輪郭") && V(open, "腕") && !V(open, "目/*ジト目"), "開いた目のコマ: その連動差分はオン、閉じた目の連動差分はオフ");
+        Check(V(shut, "目/*閉じ目") && !V(shut, "!輪郭"), "閉じた目のコマ: 開いた目の連動差分（「!」の要素）もオフになる（「!」ルールは見ない）");
+        Check(!V(shut, "腕") && !V(shut, "腕/腕0"), "フォルダも連動差分にできる（フォルダごとオフ）");
+        Check(V(shut, "目/*ジト目") && V(shut, "目/*閉じ目"), "閉じた目の連動差分（「*」の要素）がオン。「*」の排他は見ない");
+        Check(open.Hash != shut.Hash, "表示の指紋が変わる");
+        // 止まっているとき（対象がオフ）は触らない
+        var jito = new LayerOverrides(); jito.Select["目"] = "目/*ジト目";
+        var stop = At(set1, 31, [jito]);
+        Check(V(stop, "!輪郭") && V(stop, "腕") && V(stop, "目/*ジト目"), "目パチが止まっているときは連動差分を触らない（PSD・アイテムの状態のまま）");
+        // 同じ要素がどこかでオン・どこかでオフならオン
+        var mouth = B("口/*口A", "口/*口A/開", "口/*口A/閉", new() { ["口/*口A/閉"] = ["!輪郭"] });
+        var both = new SettingSet { Blinks = [eye, mouth] };
+        Check(V(At(both, 31), "!輪郭"), "ほかの目パチでオンなら、オフにしない（どれか1つでもオンならオン）");
+        // 連動差分のない目パチは今までどおり
+        var plain = new SettingSet { Blinks = [B("目/*通常目", "目/*通常目", "目/*閉じ目", [])] };
+        Check(V(At(plain, 31), "!輪郭") && V(At(plain, 31), "腕"), "連動差分がなければ今までどおり");
+        // 保存
+        var linkJson = System.Text.Json.JsonSerializer.Serialize(set1, SettingsJson.Compact);
+        var back = System.Text.Json.JsonSerializer.Deserialize<SettingSet>(linkJson, SettingsJson.Compact)!;
+        Check(back.Blinks[0].FrameLinks["目/*通常目"].SequenceEqual(["!輪郭", "腕"]), "連動差分の保存と読み込み");
+        var old = System.Text.Json.JsonSerializer.Deserialize<SettingSet>("""{"Id":"x","Name":"旧","Blinks":[{"TargetKey":"t","Frames":["a","b"]}]}""", SettingsJson.Compact)!;
+        Check(old.Blinks[0].FrameLinks.Count == 0, "連動差分のない古い設定セットは空として読む");
+        var dup = set1.DuplicateAs("複製");
+        Check(dup.Blinks[0].FrameLinks["目/*閉じ目"].SequenceEqual(["目/*ジト目"]) && !ReferenceEquals(dup.Blinks[0].FrameLinks, set1.Blinks[0].FrameLinks), "複製で連動差分もコピー");
+    }
+
     Console.WriteLine("[母音口パク]");
     {
         const string OPEN = "口/*口A/開", HALF = "口/*口A/半", CLOSE = "口/*口A/閉";
@@ -497,6 +534,37 @@ using (var psd = PsdFile.Open(rulesPath))
     finally { try { File.Delete(SettingsFile.PathFor(tmpPsd)); } catch { } }
 }
 
+// ---- 表情の選び方（v1.4.0。「表情を変更」「表情を継続」。FaceSelection） ----
+{
+    Console.WriteLine("[表情を変更・表情を継続]");
+    // 今の時刻のアイテム：「表情を変更」オンのうち一番手前（レイヤー番号が大きい。同じなら後のもの）
+    Check(FaceSelection.PickActive(new[] { ("a", 1, true), ("b", 3, true), ("c", 5, false) }) == "b", "表情を変更オンのうち一番手前（オフは見ない）");
+    Check(FaceSelection.PickActive(new[] { ("a", 2, true), ("b", 2, true) }) == "b", "同じレイヤーなら後のもの（v1.3.1 までと同じ）");
+    Check(FaceSelection.PickActive(new[] { ("a", 1, false) }) == null, "表情を変更オンがなければ null（立ち絵アイテムの表情）");
+
+    FaceCandidate<string> F(string name, long start, long end, bool change = true, bool keep = false, int layer = 1) => new(name, layer, start, end, change, keep);
+    // 立ち絵アイテムは 0 から。X: 0〜50 継続オン
+    var x = F("X", 0, 50, keep: true);
+    Check(FaceSelection.PickContinued(new[] { x }, 0, 60) == "X", "終わった後も継続オンなら続く");
+    Check(FaceSelection.PickContinued(new[] { x }, 0, 50) == "X", "終わった瞬間（終わりのフレーム）から続く");
+    Check(FaceSelection.PickContinued(new[] { x }, 0, 40) == null, "まだ終わっていないアイテムは継続の候補にしない（今のアイテムとして扱う）");
+    Check(FaceSelection.PickContinued(new[] { F("X", 0, 50) }, 0, 60) == null, "継続オフなら続かない");
+    // 次の「表情を変更」オンのアイテムが終わったら、そちらで判断する
+    Check(FaceSelection.PickContinued(new[] { x, F("Y", 70, 80) }, 0, 90) == null, "次の表情（継続オフ）が終わったら、立ち絵アイテムの表情に戻る");
+    Check(FaceSelection.PickContinued(new[] { x, F("Y", 70, 80, keep: true) }, 0, 90) == "Y", "次の表情も継続オンなら、そちらが続く");
+    Check(FaceSelection.PickContinued(new[] { x, F("Y", 70, 80) }, 0, 65) == "X", "次の表情が来る前は X が続く");
+    // 2A：「表情を変更」オフのアイテムは継続を止めない
+    Check(FaceSelection.PickContinued(new[] { x, F("V", 55, 65, change: false) }, 0, 70) == "X", "表情を変更オフのアイテム（ふつうのボイス）が終わっても X が続く");
+    // 5A：重なっていたら、最後に終わったもの
+    Check(FaceSelection.PickContinued(new[] { x, F("Y", 30, 40) }, 0, 60) == "X", "重なり：最後に終わった X（継続オン）が続く");
+    Check(FaceSelection.PickContinued(new[] { x, F("Y", 30, 55) }, 0, 60) == null, "重なり：最後に終わった Y が継続オフなら続かない");
+    Check(FaceSelection.PickContinued(new[] { F("A", 0, 50, keep: true, layer: 1), F("B", 10, 50, layer: 2) }, 0, 60) == null, "同時に終わったら一番手前（B）で判断");
+    Check(FaceSelection.PickContinued(new[] { F("A", 0, 50, layer: 2), F("B", 10, 50, keep: true, layer: 1) }, 0, 60) == null, "同時に終わったら一番手前（A・継続オフ）で判断");
+    // 4A：同じ立ち絵アイテムの中だけ
+    Check(FaceSelection.PickContinued(new[] { F("P", 0, 100, keep: true) }, 100, 120) == null, "立ち絵アイテムが始まる前に終わったアイテムは継続しない");
+    Check(FaceSelection.PickContinued(new[] { F("P", 0, 110, keep: true) }, 100, 120) == "P", "立ち絵アイテムの途中で終わったアイテムは継続する（始まりは前でもよい）");
+}
+
 // ---- 「:flip」ルール（rules.psd と同じフォルダの flip.psd。make_flip_psd.py で作る） ----
 var flipPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(rulesPath)) ?? ".", "flip.psd");
 if (File.Exists(flipPath))
@@ -548,6 +616,70 @@ if (File.Exists(flipPath))
     Check(!FV(lx, "口") && FV(lx, "口:flipx") && FV(lx, "口:flipx/開") && !FV(lx, "口:flipx/閉"), "左右反転でも口パクが動く（反転用の口に写る）");
     var lx0 = F(FlipMode.X, set: lipSet, vol: -1);
     Check(FV(lx0, "口:flipx/閉") && !FV(lx0, "口:flipx/開"), "左右反転・声なし → 反転用の閉じた口");
+}
+
+// ---- 口パク・目パチのコマを別のフォルダから持ってくる（v1.3.1。make_frames_psd.py で作る frames.psd） ----
+var framesPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(rulesPath)) ?? ".", "frames.psd");
+if (File.Exists(framesPath))
+{
+    using var fr = PsdFile.Open(framesPath);
+    Console.WriteLine("[別のフォルダのコマ]");
+    int Ix(string k) => fr.ByKey[k].Index;
+    int smile = Ix("mouth/open/*smile"), shut = Ix("mouth/closed/*shut"), grin = Ix("mouth/closed/*grin");
+    int shutX = Ix("mouth/closed/*shut:flipx"), openEye = Ix("eyes/*open_eye"), closedEye = Ix("eyes_closed/*closed_eye");
+    VisibilityState Fr(SettingSet set, double vol = -1, FlipMode flip = FlipMode.None, long frame = 0, LayerOverrides? ov = null,
+                       MouthMode mouth = MouthMode.VolumePriority, Vowel vowel = Vowel.Silent) =>
+        StateResolver.Resolve(new StateInput
+        {
+            Psd = fr, Rules = new RuleOptions(), Settings = set, Overrides = ov == null ? [] : [ov], VoiceVolume = vol,
+            Flip = flip, ItemFrame = frame, Fps = 30, Mouth = mouth, Vowel = vowel,
+        });
+    (byte R, byte G, byte B) Px(VisibilityState st, int x)
+    {
+        var p = CpuCompositor.ToStraightRgba(new CpuCompositor(fr).Render(RenderPlanner.Build(fr, st)));
+        int i = x * 4; // 1行目で見る（どの行も同じ）
+        return (p[i], p[i + 1], p[i + 2]);
+    }
+
+    var lipX = new SettingSet { LipSensitivityPercent = 100, LipSyncs = [new LipSyncSetting { TargetKey = "mouth/open/*smile", Frames = ["mouth/open/*smile", "mouth/closed/*shut"] }] };
+    var c = Fr(lipX, -1);
+    Check(c.IsShown(shut) && !c.EffectiveVisible[shut] && !c.IsShown(smile), "声なし: 非表示のフォルダの閉じた口を、開いた口の位置に描く");
+    Check(c.Substitutes != null && c.Substitutes.Count == 1 && c.Substitutes[smile] == shut, "入れ替えを記録する（対象 → コマ）");
+    Check(!c.IsShown(grin) && !c.EffectiveVisible[Ix("mouth/closed")], "「閉じ」フォルダは非表示のまま（中のほかの口は出ない）");
+    Check(Px(c, 4) == (0, 0, 255), "合成: 閉じた口（青）がそのままの濃さで出る（「閉じ」フォルダの不透明度はかからない）");
+    var o = Fr(lipX, 0.2);
+    Check(o.IsShown(smile) && !o.IsShown(shut) && o.Substitutes == null && Px(o, 4) == (255, 0, 0), "声あり: 開いた口（赤）。入れ替えなし");
+    Check(o.Hash != c.Hash, "入れ替えで指紋が変わる");
+    Check(Fr(lipX, 0.2, mouth: MouthMode.AlwaysClosed).IsShown(shut) && Fr(lipX, -1, mouth: MouthMode.AlwaysOpen).IsShown(smile), "常に閉じる・常に開く");
+
+    var showClosed = new LayerOverrides(); showClosed.Visible["mouth/closed"] = true;
+    var cv = Fr(lipX, -1, ov: showClosed);
+    Check(!cv.EffectiveVisible[shut] && cv.IsShown(shut) && cv.EffectiveVisible[grin],
+          "「閉じ」フォルダがオンでも、コマは自分の位置には描かない（フォルダの中の表示中の口はそのまま）");
+    var hideOpen = new LayerOverrides(); hideOpen.Visible["mouth/open/*smile"] = false;
+    var off = Fr(lipX, -1, ov: hideOpen);
+    Check(off.Substitutes == null && !off.IsShown(shut) && !off.IsShown(smile), "対象がオフなら動かない（今までどおり）");
+
+    var cf = Fr(lipX, -1, flip: FlipMode.X);
+    Check(cf.Substitutes != null && cf.Substitutes[smile] == shutX && cf.IsShown(shutX) && !cf.IsShown(shut) && Px(cf, 4) == (255, 0, 255),
+          "左右反転: 反転用の閉じた口（紫）に入れ替える");
+
+    var vw = new SettingSet { VowelLipSyncs = [new VowelLipSyncSetting { TargetKey = "mouth/open/*smile", A = "mouth/open/*smile", Silent = "mouth/closed/*shut" }] };
+    var va = Fr(vw, 0.2, mouth: MouthMode.VowelPriority, vowel: Vowel.A);
+    var vs = Fr(vw, -1, mouth: MouthMode.VowelPriority, vowel: Vowel.Silent);
+    Check(va.IsShown(smile) && !va.IsShown(shut) && vs.IsShown(shut) && !vs.IsShown(smile) && Px(vs, 4) == (0, 0, 255), "母音口パク: 無音の口を別のフォルダから持ってくる");
+
+    var bl = new SettingSet { Blinks = [new BlinkSetting { TargetKey = "eyes/*open_eye", Frames = ["eyes/*open_eye", "eyes_closed/*closed_eye"], RandomInterval = false, IntervalMinSeconds = 1, FrameLength = 1 }] };
+    long fClosed = Enumerable.Range(0, 300).First(f => StateResolver.BlinkFrameIndex(bl.Blinks[0], f, 30, 0) == 1);
+    long fOpen = Enumerable.Range(0, 300).First(f => StateResolver.BlinkFrameIndex(bl.Blinks[0], f, 30, 0) == 0);
+    var b1 = Fr(bl, frame: fClosed);
+    var b0 = Fr(bl, frame: fOpen);
+    Check(b1.IsShown(closedEye) && !b1.IsShown(openEye) && Px(b1, 12) == (0, 255, 255), "目パチ: 非表示のフォルダの閉じた目（水色）を、開いた目の位置に描く");
+    Check(b0.IsShown(openEye) && !b0.IsShown(closedEye) && Px(b0, 12) == (255, 255, 255), "目パチ: 開いた目（白）");
+
+    var both = new SettingSet { LipSensitivityPercent = 100, LipSyncs = lipX.LipSyncs, Blinks = bl.Blinks };
+    var bb = Fr(both, -1, frame: fClosed);
+    Check(bb.Substitutes != null && bb.Substitutes.Count == 2 && Px(bb, 4) == (0, 0, 255) && Px(bb, 12) == (0, 255, 255), "口パクと目パチを同時に入れ替える");
 }
 
 // ---- フォルダのマスク・通過フォルダの不透明度（v0.1.11。PSDToolKit と同じ合成。make_mask_psd.py で作る mask.psd） ----

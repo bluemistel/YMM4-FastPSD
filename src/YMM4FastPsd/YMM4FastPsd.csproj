@@ -16,7 +16,7 @@
     <UseWPF>true</UseWPF>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>YMM4FastPsd</AssemblyName>
-    <Version>1.2.1</Version>
+    <Version>1.4.1</Version>
     <Product>YMM4 高速PSD立ち絵プラグイン</Product>
     <Description>ゆっくりMovieMaker4用の高速なPSD立ち絵プラグイン</Description>
     <Authors>Tebasaki</Authors>
@@ -49,6 +49,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- YukkuriMovieMaker.dll：「表情を継続」でタイムラインのアイテム（Scene・TachieItem・VoiceItem・TachieFaceItem。どれも public）を読む（v1.4.0） -->
+    <Reference Include="YukkuriMovieMaker"><HintPath>$(YMM4DirPath)YukkuriMovieMaker.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="YukkuriMovieMaker.Plugin"><HintPath>$(YMM4DirPath)YukkuriMovieMaker.Plugin.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="YukkuriMovieMaker.Controls"><HintPath>$(YMM4DirPath)YukkuriMovieMaker.Controls.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="YukkuriMovieMaker.Settings"><HintPath>$(YMM4DirPath)YukkuriMovieMaker.Settings.dll</HintPath><Private>false</Private></Reference>
