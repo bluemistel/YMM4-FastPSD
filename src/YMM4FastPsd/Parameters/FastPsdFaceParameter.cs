@@ -51,22 +51,22 @@ public sealed class FastPsdFaceParameter : TachieFaceParameterBase, YMM4FastPsd.
     public FlipSetting Flip { get => flip; set => Set(ref flip, value); }
     FlipSetting flip = FlipSetting.None;
 
-    [Display(Name = "「*」ルールを適用", Description = "同じフォルダ内で名前が「*」で始まる要素は、1つだけ表示します", Order = 4)]
+    [Display(Name = "「*」ルール", Description = "同じフォルダ内で名前が「*」で始まる要素は、1つだけ表示します", Order = 4)]
     [ToggleSlider]
     public bool AsteriskRule { get => asteriskRule; set => Set(ref asteriskRule, value); }
     bool asteriskRule = true;
 
-    [Display(Name = "「!」ルールを適用", Description = "名前が「!」で始まる要素は、常に表示します（反転用の要素は除く）", Order = 5)]
+    [Display(Name = "「!」ルール", Description = "名前が「!」で始まる要素は、常に表示します（反転用の要素は除く）", Order = 5)]
     [ToggleSlider]
     public bool ExclamationRule { get => exclamationRule; set => Set(ref exclamationRule, value); }
     bool exclamationRule = true;
 
-    [Display(Name = "「:flip」ルールを適用", Description = "名前の末尾が「:flipx」「:flipy」「:flipxy」の要素を、反転したときだけ使う反転用として扱います（PSDTool と同じ）。オフなら普通の要素です", Order = 6)]
+    [Display(Name = "「:flip」ルール", Description = "名前の末尾が「:flipx」「:flipy」「:flipxy」の要素を、反転したときだけ使う反転用として扱います（PSDTool と同じ）。オフなら普通の要素です", Order = 6)]
     [ToggleSlider]
     public bool FlipRule { get => flipRule; set => Set(ref flipRule, value); }
     bool flipRule = true;
 
-    [Display(Name = "フォルダのクリッピングを適用", Description = "オフ: Photoshop準拠（フォルダ自体のクリッピングを無視）\nオン: CLIP STUDIO PAINT準拠（適用）", Order = 7)]
+    [Display(Name = "フォルダのクリッピング", Description = "オフ: Photoshop準拠（フォルダ自体のクリッピングを無視）\nオン: CLIP STUDIO PAINT準拠（適用）", Order = 7)]
     [ToggleSlider]
     public bool ApplyFolderClipping { get => applyFolderClipping; set => Set(ref applyFolderClipping, value); }
     bool applyFolderClipping;
