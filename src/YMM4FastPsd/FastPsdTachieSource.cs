@@ -229,7 +229,7 @@ internal sealed class FastPsdTachieSource : ITachieSource2
         // そのアイテムのレイヤー欄の表示と同じになる。差分を変えていなければ PSD の保存状態）。
         // 「表情を変更」がオフのアイテムは、レイヤーについてはないものとして扱う（v1.3.1 までの「差分を変えていないアイテム」と同じ）。
         // 「口パク」「反転」・ルール（「*」「!」「:flip」・フォルダのクリッピング）は、表情に使うアイテムのものに従う（継続中も。ユーザーの選択）。
-        // 表情に使うアイテムがないときは、口パクは既定（音量優先）以外を選んだ一番上のアイテム、反転は「なし」以外を選んだ
+        // 表情に使うアイテムがないときは、口パクは既定（音量優先）以外を選んだ一番上のアイテム、反転は「なし」「立ち絵アイテムに合わせる」以外を選んだ
         // 一番手前のアイテム、それもなければ立ち絵アイテム。ルールは立ち絵アイテムのもの。
         var overrides = new List<LayerOverrides>(1);
         var mouth = MouthMode.VolumePriority;
@@ -240,7 +240,7 @@ internal sealed class FastPsdTachieSource : ITachieSource2
         {
             var m = f.GetMouthMode();
             if (m != MouthMode.VolumePriority) modeOnly = m;
-            if (f.Flip != FlipSetting.None) flipOnly = f.Flip;
+            if (f.Flip is not (FaceFlipSetting.None or FaceFlipSetting.FollowItem)) flipOnly = f.Flip.Resolve(FlipSetting.None);
         }
         bool isContinued = false;
         if (layerFace == null && continued != null)
@@ -256,7 +256,7 @@ internal sealed class FastPsdTachieSource : ITachieSource2
             overrides.Add(layerFace.GetOverrides());
             mouth = layerFace.GetMouthMode();
             optionsOwner = layerFace;
-            flipSetting = layerFace.Flip;
+            flipSetting = layerFace.Flip.Resolve(ip?.Flip ?? FlipSetting.None); // 「立ち絵アイテムに合わせる」なら立ち絵アイテムの反転（v1.4.5）
         }
         else
         {

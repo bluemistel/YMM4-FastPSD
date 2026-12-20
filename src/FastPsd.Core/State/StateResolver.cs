@@ -359,7 +359,9 @@ public static class StateResolver
     {
         int n = b.Frames.Count;
         int frameLen = Math.Max(1, b.FrameLength);
-        long duration = (long)n * frameLen;
+        // v1.4.5: 閉じたあとは逆にたどって開く（0→1→2→3→2→1→0）。2コマ以下は今までどおり。
+        int steps = n >= 3 ? 2 * n - 2 : n;
+        long duration = (long)steps * frameLen;
         double minSec = Math.Max(0.05, b.IntervalMinSeconds);
         double maxSec = b.RandomInterval ? Math.Max(minSec, b.IntervalMaxSeconds) : minSec;
         if (itemFrame < 0) return 0;
@@ -371,7 +373,11 @@ public static class StateResolver
             long interval = Math.Max(duration + 1, (long)Math.Round((minSec + (maxSec - minSec) * u) * fps));
             start += interval;
             if (itemFrame < start) return 0;
-            if (itemFrame < start + duration) return (int)((itemFrame - start) / frameLen);
+            if (itemFrame < start + duration)
+            {
+                int i = (int)((itemFrame - start) / frameLen);
+                return i < n ? i : 2 * n - 2 - i;
+            }
         }
     }
 

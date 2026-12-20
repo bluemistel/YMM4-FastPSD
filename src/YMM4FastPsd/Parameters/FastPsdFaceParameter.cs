@@ -46,10 +46,15 @@ public sealed class FastPsdFaceParameter : TachieFaceParameterBase, YMM4FastPsd.
     public MouthModeSetting MouthMode { get => mouthMode; set => Set(ref mouthMode, value); }
     MouthModeSetting mouthMode = MouthModeSetting.Normal;
 
-    [Display(Name = "反転", Description = LayerOptions.FlipDescription, Order = 3)]
+    // v1.4.5: 「立ち絵アイテムに合わせる」を足した（FaceFlipSetting）。新しいキャラクターの表情の初期値はこれ（FastPsdTachiePlugin.CreateFaceParameter）。
+    // 今あるキャラクターの初期値は変えない（ユーザーの選択。キャラクター設定で選んでもらう）。
+    [Display(Name = "反転", Description = LayerOptions.FaceFlipDescription, Order = 3)]
     [EnumComboBox]
-    public FlipSetting Flip { get => flip; set => Set(ref flip, value); }
-    FlipSetting flip = FlipSetting.None;
+    public FaceFlipSetting Flip { get => flip; set => Set(ref flip, value); }
+    FaceFlipSetting flip = FaceFlipSetting.None;
+
+    /// <summary>レイヤー欄の表示用。立ち絵アイテムが分からないので、「立ち絵アイテムに合わせる」は「なし」として見せる</summary>
+    FlipSetting ILayerOptionsOwner.Flip => Flip.Resolve(FlipSetting.None);
 
     [Display(Name = "「*」ルール", Description = "同じフォルダ内で名前が「*」で始まる要素は、1つだけ表示します", Order = 4)]
     [ToggleSlider]

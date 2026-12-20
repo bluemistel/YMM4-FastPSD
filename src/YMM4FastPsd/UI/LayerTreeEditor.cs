@@ -47,15 +47,18 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
         // ---- プリセット ----
         // 幅で並べ方を切り替える（v1.2.0）：広いときは「プリセット」・プルダウン・ボタンを1行、
         // 狭いときはボタンを2行目に回す（以前は狭いとプルダウンが幅 0 になって消えていた）。
-        var presetRow = new Grid { Margin = new Thickness(0, 0, 0, 4) };
-        presetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        // v1.4.5: 左に項目名の欄を作り、「プリセット」「レイヤー」をそこに置く。
+        // 欄の幅は、文字からプルダウンまでのすき間が、上の「キャラクター」からプルダウンまでと同じになるように決める（UpdateLabelColumn。ユーザーの選択）。
+        // 項目名の欄は何も操作しない場所なので、ここにカーソルがあればホイールで設定欄全体がスクロールする。
+        var presetRow = new Grid { Margin = new Thickness(0, 0, 0, 4), Background = Brushes.Transparent };
+        presetRow.ColumnDefinitions.Add(_presetLabelColumn);
         presetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         presetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         presetRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         presetRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        // 左右の余白は YMM4 の項目名と同じ 6px（PropertiesEditor の名前の欄の Margin）。上の「喋る時のみ表示」などと文字の左端がそろう
-        var label = new TextBlock { Text = "プリセット", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 0) };
-        presetRow.Children.Add(label);
+        var (presetLabelHost, presetLabel) = ItemLabel("プリセット", null);
+        presetRow.Children.Add(presetLabelHost);
+        UnderlineWhileHover(presetRow, presetLabel);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal };
         buttons.Children.Add(SmallButton("保存", "現在の状態に名前を付けて、プリセットとして保存します", SavePreset));
         buttons.Children.Add(SmallButton("名前変更", "選んでいるプリセットの名前を変えます", RenamePreset));
@@ -77,9 +80,8 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
         presetRow.Children.Add(_presetBox);
         void LayoutPresetRow()
         {
-            label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             buttons.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            bool wide = presetRow.ActualWidth >= label.DesiredSize.Width + PresetBoxMinWidth + buttons.DesiredSize.Width;
+            bool wide = presetRow.ActualWidth >= _labelWidth + PresetBoxMinWidth + buttons.DesiredSize.Width;
             if (wide)
             {
                 Grid.SetRow(buttons, 0); Grid.SetColumn(buttons, 2); Grid.SetColumnSpan(buttons, 1);
@@ -88,7 +90,7 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
             }
             else
             {
-                Grid.SetRow(buttons, 1); Grid.SetColumn(buttons, 0); Grid.SetColumnSpan(buttons, 3);
+                Grid.SetRow(buttons, 1); Grid.SetColumn(buttons, 1); Grid.SetColumnSpan(buttons, 2);
                 buttons.HorizontalAlignment = HorizontalAlignment.Right;
                 buttons.Margin = new Thickness(0, 4, 0, 0);
             }
@@ -98,7 +100,9 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
         root.Children.Add(presetRow);
 
         // ---- 状態表示 ----
-        _status = new TextBlock { TextWrapping = TextWrapping.Wrap, Opacity = 0.8, Margin = new Thickness(0, 4, 0, 0) };
+        _status = new TextBlock { TextWrapping = TextWrapping.Wrap, Opacity = 0.8, Margin = new Thickness(LabelColumnWidth, 4, 0, 0) };
+        _layoutPresetRow = LayoutPresetRow;
+        _presetLabelText = presetLabel;
         DockPanel.SetDock(_status, Dock.Bottom);
         root.Children.Add(_status);
 
@@ -112,14 +116,19 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
 
         _sliderPanel = new StackPanel { Margin = new Thickness(4) };
         _tabs = new TabControl();
-        // 設定欄の名前の列をなくしたので（v1.2.0）、以前その名前に出していた説明はタブの見出しに出す
-        _tabs.Items.Add(new TabItem
-        {
-            Header = "レイヤー", Content = _tree,
-            ToolTip = "レイヤーの表示・プリセット・スライダー。中クリックでその要素だけを表示（同じフォルダのほかの要素をオフ）、右クリックで口パク・母音口パク・目パチ・スライダー化を設定できます",
-        });
+        _tabs.Items.Add(new TabItem { Header = "レイヤー", Content = _tree });
         _tabs.Items.Add(new TabItem { Header = "スライダー", Content = new ScrollViewer { Content = _sliderPanel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } });
-        root.Children.Add(_tabs);
+        // v1.4.5: 説明はタブの見出しから、左の項目名「レイヤー」に移した（YMM4 の項目名と同じく、カーソルを合わせると出る）
+        var layerRow = new Grid { Background = Brushes.Transparent };
+        layerRow.ColumnDefinitions.Add(_layerLabelColumn);
+        layerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var (layerLabelHost, layerLabel) = ItemLabel("レイヤー",
+            "レイヤーの表示・プリセット・スライダー。中クリックでその要素だけを表示（同じフォルダのほかの要素をオフ）、右クリックで口パク・母音口パク・目パチ・スライダー化を設定できます");
+        layerRow.Children.Add(layerLabelHost);
+        Grid.SetColumn(_tabs, 1);
+        layerRow.Children.Add(_tabs);
+        UnderlineWhileHover(layerRow, layerLabel);
+        root.Children.Add(layerRow);
 
         // ---- サムネイルの拡大表示（カーソルを合わせるとすぐ右隣に出す） ----
         _tree.PreviewMouseMove += OnTreeMouseMove;
@@ -129,12 +138,14 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
         _tree.PreviewMouseDown += OnTreeMiddleDown; // 中クリックで「それ1つだけ」（v0.1.8）
         _tabs.SelectionChanged += (_, e) => { if (ReferenceEquals(e.OriginalSource, _tabs)) _preview.Hide(); };
 
+        // v1.4.5: 右に 5px 空ける（レイヤーの四角とプリセットのボタンの右端をそろえる）
+        root.Margin = new Thickness(0, 0, RightGap, 0);
         Content = root;
         // 注意: Unloaded では接続を切らない。
         // YMM4 の編集欄は、表情・ボイスアイテムがあるときなどに一時的に画面から外して付け直すことがあり、
         // そのとき SetBindings は呼び直されない。ここで切ると、表示だけ残って操作が効かなくなる。
         // 接続を切るのは ClearBindings（Detach）のときだけにし、ここでは共有イベントの購読だけを外す。
-        Loaded += (_, _) => { ApplyPresetItemStyle();  FastPsdLog.Info($"エディタ Loaded {FastPsdLog.Id(this)} owner={FastPsdLog.Id(_owner)}"); SubscribeShared(); QueueRefresh(); };
+        Loaded += (_, _) => { ApplyPresetItemStyle(); UpdateLabelColumn();  FastPsdLog.Info($"エディタ Loaded {FastPsdLog.Id(this)} owner={FastPsdLog.Id(_owner)}"); SubscribeShared(); QueueRefresh(); };
         Unloaded += (_, _) => { FastPsdLog.Info($"エディタ Unloaded {FastPsdLog.Id(this)} owner={FastPsdLog.Id(_owner)}"); _preview.Hide(); UnsubscribeShared(); };
     }
 
@@ -565,6 +576,76 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
 
     /// <summary>項目の左端から星の枠まで（動く立ち絵の画面〔拡大率125%〕で、項目の左端から星の見える端まで 6px）</summary>
     const double PresetStarLeft = 4.5;
+
+    /// <summary>YMM4 の設定欄の項目名の欄の幅（EditorRealization.Mount の 80px。v1.4.5）</summary>
+    const double LabelColumnWidth = 80;
+
+    /// <summary>上にある YMM4 の項目名（立ち絵アイテムの一番上の項目）。この文字からプルダウンまでのすき間にそろえる</summary>
+    const string ReferenceLabel = "キャラクター";
+
+    readonly ColumnDefinition _presetLabelColumn = new() { Width = new GridLength(LabelColumnWidth) };
+    readonly ColumnDefinition _layerLabelColumn = new() { Width = new GridLength(LabelColumnWidth) };
+    double _labelWidth = LabelColumnWidth;
+    Action? _layoutPresetRow;
+    TextBlock? _presetLabelText;
+
+    /// <summary>
+    /// 項目名の欄の幅を決める（v1.4.5。ユーザーの選択 1A）。
+    /// YMM4 の項目名は 80px の欄に左右 6px の余白で置かれるので、「キャラクター」の後ろのすき間は 80 − 6 − 文字の幅。
+    /// こちらは「プリセット」「レイヤー」の長いほうの後ろに同じすき間を空ける。文字の幅は、画面に載ってから同じ字体で測る。
+    /// </summary>
+    void UpdateLabelColumn()
+    {
+        if (_presetLabelText is not { } tb) return;
+        double Measure(string text)
+        {
+            var t = new TextBlock
+            {
+                Text = text, FontFamily = tb.FontFamily, FontSize = tb.FontSize, FontWeight = tb.FontWeight,
+                FontStyle = tb.FontStyle, FontStretch = tb.FontStretch,
+            };
+            t.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            return t.DesiredSize.Width;
+        }
+        double room = LabelColumnWidth - 12; // YMM4 の項目名は、入りきらなければ縮める（Viewbox）
+        double reference = Math.Min(Measure(ReferenceLabel), room);
+        double own = Math.Min(Math.Max(Measure("プリセット"), Measure("レイヤー")), room);
+        double width = Math.Round(Math.Clamp(LabelColumnWidth - reference + own, own + 12, LabelColumnWidth));
+        if (width == _labelWidth) return;
+        _labelWidth = width;
+        _presetLabelColumn.Width = new GridLength(width);
+        _layerLabelColumn.Width = new GridLength(width);
+        _status.Margin = new Thickness(width, 4, 0, 0);
+        _layoutPresetRow?.Invoke();
+        FastPsdLog.Info($"項目名の欄の幅 {width}（「{ReferenceLabel}」{reference:F1}、「プリセット」「レイヤー」{own:F1}）");
+    }
+
+    /// <summary>右端の余白（v1.4.5）</summary>
+    const double RightGap = 5;
+
+    /// <summary>
+    /// YMM4 の項目名と同じ形の文字を作る（v1.4.5）。
+    /// YMM4 は高さ 26px・左右 6px の余白の Grid に、縮小だけする Viewbox で包んだ TextBlock を置き、説明をツールチップにする。
+    /// 位置は YMM4 の設定（左・中央・右）に従わず、いつも左寄せ。
+    /// </summary>
+    static (FrameworkElement Host, TextBlock Text) ItemLabel(string text, string? description)
+    {
+        var tb = new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center };
+        var host = new Grid
+        {
+            Height = 26, Margin = new Thickness(6, 0, 6, 0), VerticalAlignment = VerticalAlignment.Top,
+            Background = Brushes.Transparent, ToolTip = description,
+        };
+        host.Children.Add(new Viewbox { Child = tb, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left });
+        return (host, tb);
+    }
+
+    /// <summary>YMM4 と同じく、その項目の行にカーソルがある間だけ項目名に下線を引く（v1.4.5）</summary>
+    static void UnderlineWhileHover(UIElement row, TextBlock label)
+    {
+        row.MouseEnter += (_, _) => label.TextDecorations = TextDecorations.Underline;
+        row.MouseLeave += (_, _) => label.TextDecorations = null;
+    }
 
     /// <summary>プリセット行を1行に並べるときに、プルダウンに残す最小の幅（v1.2.0）</summary>
     const double PresetBoxMinWidth = 150;

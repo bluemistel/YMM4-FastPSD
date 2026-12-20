@@ -32,7 +32,12 @@ public sealed class FastPsdTachiePlugin : ITachiePlugin
 
     public ITachieItemParameter CreateItemParameter() => new FastPsdItemParameter();
 
-    public ITachieFaceParameter CreateFaceParameter() => new FastPsdFaceParameter();
+    /// <summary>
+    /// YMM4 がこれを呼ぶのは、キャラクターの立ち絵の種類を変えたとき（キャラクターの表情の初期値を作る）だけ。
+    /// 置いた表情・ボイスアイテムは、その初期値を写して作られる（TachieFaceItem・VoiceItem の ResetFaceParameter）。
+    /// v1.4.5: 新しい初期値の「反転」は「立ち絵アイテムに合わせる」。
+    /// </summary>
+    public ITachieFaceParameter CreateFaceParameter() => new FastPsdFaceParameter { Flip = FaceFlipSetting.FollowItem };
 
     public ITachieSource CreateTachieSource(IGraphicsDevicesAndContext devices) => new FastPsdTachieSource(devices);
 

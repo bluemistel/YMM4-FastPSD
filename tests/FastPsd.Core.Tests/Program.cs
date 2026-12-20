@@ -290,12 +290,22 @@ using (var psd = PsdFile.Open(rulesPath))
 
     Console.WriteLine("[目パチ]");
     var fixedBlink = new BlinkSetting { Frames = ["a", "b", "c"], FrameLength = 2, RandomInterval = false, IntervalMinSeconds = 1 };
-    int[] expect = [0, 0, 0, 1, 1, 2, 2, 0];
-    long[] frames = [0, 29, 30, 32, 33, 34, 35, 36];
+    int[] expect = [0, 0, 0, 1, 1, 2, 2, 1, 1, 0, 0];
+    long[] frames = [0, 29, 30, 32, 33, 34, 35, 36, 37, 38, 59];
     bool okFixed = true;
     for (int i = 0; i < frames.Length; i++)
         okFixed &= StateResolver.BlinkFrameIndex(fixedBlink, frames[i], 30, 0) == expect[i];
-    Check(okFixed, "固定1秒・1コマ2フレーム: 30フレーム目から 開→半→閉");
+    Check(okFixed, "固定1秒・1コマ2フレーム: 30フレーム目から 開→半→閉→半→開（v1.4.5）");
+    var four = new BlinkSetting { Frames = ["0", "1", "2", "3"], FrameLength = 1, RandomInterval = false, IntervalMinSeconds = 1 };
+    var seq4 = Enumerable.Range(30, 8).Select(f => StateResolver.BlinkFrameIndex(four, f, 30, 0)).ToArray();
+    Check(seq4.SequenceEqual(new[] { 0, 1, 2, 3, 2, 1, 0, 0 }), $"4コマ: 0→1→2→3→2→1→0（{string.Join(",", seq4)}）");
+    var four2 = Enumerable.Range(60, 8).Select(f => StateResolver.BlinkFrameIndex(four, f, 30, 0)).ToArray();
+    Check(four2.SequenceEqual(seq4), "4コマ: 次のまばたきも同じ動き");
+    var two = new BlinkSetting { Frames = ["0", "1"], FrameLength = 1, RandomInterval = false, IntervalMinSeconds = 1 };
+    var seq2 = Enumerable.Range(30, 4).Select(f => StateResolver.BlinkFrameIndex(two, f, 30, 0)).ToArray();
+    Check(seq2.SequenceEqual(new[] { 0, 1, 0, 0 }), $"2コマ: 今までどおり 開→閉→開（{string.Join(",", seq2)}）");
+    var one = new BlinkSetting { Frames = ["0"], FrameLength = 1, RandomInterval = false, IntervalMinSeconds = 1 };
+    Check(Enumerable.Range(0, 100).All(f => StateResolver.BlinkFrameIndex(one, f, 30, 0) == 0), "1コマ: いつも0");
     var rnd = new BlinkSetting { Frames = ["a", "b", "c"], FrameLength = 1 };
     var starts = new List<long>();
     for (long f = 0; f < 30 * 600; f++)
