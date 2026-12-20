@@ -145,7 +145,9 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
         // YMM4 の編集欄は、表情・ボイスアイテムがあるときなどに一時的に画面から外して付け直すことがあり、
         // そのとき SetBindings は呼び直されない。ここで切ると、表示だけ残って操作が効かなくなる。
         // 接続を切るのは ClearBindings（Detach）のときだけにし、ここでは共有イベントの購読だけを外す。
-        Loaded += (_, _) => { ApplyPresetItemStyle(); UpdateLabelColumn();  FastPsdLog.Info($"エディタ Loaded {FastPsdLog.Id(this)} owner={FastPsdLog.Id(_owner)}"); SubscribeShared(); QueueRefresh(); };
+        // 上の項目名は、画面に並んでから位置が決まるので、並び終わってから測る（大きさが変わったときも測り直す）
+        SizeChanged += (_, _) => Dispatcher.BeginInvoke(UpdateLabelColumn, System.Windows.Threading.DispatcherPriority.Loaded);
+        Loaded += (_, _) => { ApplyPresetItemStyle(); Dispatcher.BeginInvoke(UpdateLabelColumn, System.Windows.Threading.DispatcherPriority.Loaded);  FastPsdLog.Info($"エディタ Loaded {FastPsdLog.Id(this)} owner={FastPsdLog.Id(_owner)}"); SubscribeShared(); QueueRefresh(); };
         Unloaded += (_, _) => { FastPsdLog.Info($"エディタ Unloaded {FastPsdLog.Id(this)} owner={FastPsdLog.Id(_owner)}"); _preview.Hide(); UnsubscribeShared(); };
     }
 
@@ -591,12 +593,15 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
 
     /// <summary>
     /// 項目名の欄の幅を決める（v1.4.5。ユーザーの選択 1A）。
-    /// YMM4 の項目名は 80px の欄に左右 6px の余白で置かれるので、「キャラクター」の後ろのすき間は 80 − 6 − 文字の幅。
-    /// こちらは「プリセット」「レイヤー」の長いほうの後ろに同じすき間を空ける。文字の幅は、画面に載ってから同じ字体で測る。
+    /// 上にある YMM4 の項目名「キャラクター」の文字の右端から入力欄（行の左端から 80px）までのすき間を、画面の上で実際に測り、
+    /// 「プリセット」「レイヤー」の長いほうの文字の後ろに同じすき間を空ける。
+    /// YMM4 の項目名は、設定によって左寄せ・中央・右寄せになり、入りきらなければ縮むので、計算ではなく実際の位置を使う
+    /// （最初の版は左寄せを前提に計算していたため、中央寄せの画面ではすき間が広すぎた。2026-12-20）。
+    /// 見つからないときは左寄せとして計算する。
     /// </summary>
     void UpdateLabelColumn()
     {
-        if (_presetLabelText is not { } tb) return;
+        if (_presetLabelText is not { } tb || !IsLoaded) return;
         double Measure(string text)
         {
             var t = new TextBlock
@@ -608,16 +613,70 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
             return t.DesiredSize.Width;
         }
         double room = LabelColumnWidth - 12; // YMM4 の項目名は、入りきらなければ縮める（Viewbox）
-        double reference = Math.Min(Measure(ReferenceLabel), room);
         double own = Math.Min(Math.Max(Measure("プリセット"), Measure("レイヤー")), room);
-        double width = Math.Round(Math.Clamp(LabelColumnWidth - reference + own, own + 12, LabelColumnWidth));
+        double gap;
+        string how;
+        if (FindReferenceLabel() is { } refLabel && refLabel.ActualWidth > 0)
+        {
+            // 文字の右端を、この画面の座標で求める（Viewbox で縮んでいてもよい）。この画面の左端は YMM4 の行の左端と同じ
+            double right = refLabel.TranslatePoint(new Point(refLabel.ActualWidth, 0), this).X;
+            gap = LabelColumnWidth - right;
+            how = $"画面の「{ReferenceLabel}」の右端 {right:F1}";
+        }
+        else
+        {
+            gap = LabelColumnWidth - 6 - Math.Min(Measure(ReferenceLabel), room);
+            how = "左寄せとして計算";
+        }
+        gap = Math.Max(gap, 4);
+        double width = Math.Round(Math.Clamp(6 + own + gap, own + 12, LabelColumnWidth));
         if (width == _labelWidth) return;
         _labelWidth = width;
         _presetLabelColumn.Width = new GridLength(width);
         _layerLabelColumn.Width = new GridLength(width);
         _status.Margin = new Thickness(width, 4, 0, 0);
         _layoutPresetRow?.Invoke();
-        FastPsdLog.Info($"項目名の欄の幅 {width}（「{ReferenceLabel}」{reference:F1}、「プリセット」「レイヤー」{own:F1}）");
+        FastPsdLog.Info($"項目名の欄の幅 {width}（すき間 {gap:F1}。{how}。「プリセット」「レイヤー」{own:F1}）");
+    }
+
+    WeakReference<TextBlock>? _referenceLabel;
+
+    /// <summary>
+    /// 同じ設定欄にある YMM4 の項目名「キャラクター」を探す（立ち絵アイテム・表情アイテム・ボイスアイテムの一番上の項目）。
+    /// この画面から親をたどり、近い親から順にその中を探す（この画面の中は探さない）。見つけたものは覚えておく。
+    /// </summary>
+    TextBlock? FindReferenceLabel()
+    {
+        if (_referenceLabel != null && _referenceLabel.TryGetTarget(out var cached) && cached.IsLoaded && cached.IsVisible) return cached;
+        _referenceLabel = null;
+        DependencyObject? child = this;
+        int budget = 20000;
+        for (int level = 0; level < 20 && child != null; level++)
+        {
+            var parent = VisualTreeHelper.GetParent(child);
+            if (parent == null) break;
+            if (Search(parent, child) is { } found)
+            {
+                _referenceLabel = new WeakReference<TextBlock>(found);
+                return found;
+            }
+            child = parent;
+        }
+        return null;
+
+        TextBlock? Search(DependencyObject node, DependencyObject skip)
+        {
+            if (--budget < 0) return null;
+            if (node is TextBlock t && t.Text == ReferenceLabel && t.IsVisible) return t;
+            int n = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < n; i++)
+            {
+                var c = VisualTreeHelper.GetChild(node, i);
+                if (ReferenceEquals(c, skip) || ReferenceEquals(c, this)) continue;
+                if (Search(c, skip) is { } r) return r;
+            }
+            return null;
+        }
     }
 
     /// <summary>右端の余白（v1.4.5）</summary>
