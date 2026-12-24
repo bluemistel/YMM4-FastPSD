@@ -948,7 +948,7 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
             _indexBox = new TextBox
             {
                 Width = 36, VerticalAlignment = VerticalAlignment.Center, HorizontalContentAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(6, 0, 0, 0), ToolTip = "番号（上から 0, 1, 2…）を入れて Enter で切り替えます",
+                Margin = new Thickness(6, 0, 0, 0), ToolTip = "番号（上から 0, 1, 2…）を入れて Enter で切り替えます。クリックしてからホイールか上下キーでも増減できます",
             };
             _indexBox.TextChanged += (_, _) =>
             {
@@ -962,6 +962,19 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
                 else if (e.Key == System.Windows.Input.Key.Escape) { _typing = false; ShowIndex(); e.Handled = true; }
             };
             _indexBox.LostKeyboardFocus += (_, _) => CommitIndexBox();
+            // YMM4 標準の数値欄と同じ増減の操作。ホイールは、入力中か修飾キーを押しているときだけ働く（それ以外は設定欄のスクロール）
+            _indexBox.PreviewMouseWheel += (_, e) =>
+            {
+                if (e.Delta == 0 || (!_indexBox.IsFocused && System.Windows.Input.Keyboard.Modifiers == System.Windows.Input.ModifierKeys.None)) return;
+                StepIndex(Math.Sign(e.Delta));
+                e.Handled = true;
+            };
+            _indexBox.PreviewKeyDown += (_, e) =>
+            {
+                if (e.Key is not (System.Windows.Input.Key.Up or System.Windows.Input.Key.Down)) return;
+                StepIndex(e.Key == System.Windows.Input.Key.Up ? 1 : -1);
+                e.Handled = true;
+            };
             Children.Add(_indexBox);
             // 差分のプルダウン（v1.2.0）。左から お気に入りの星・サムネイル・名前。お気に入りは一覧の上に並ぶ。
             _choiceBox = new ComboBox
@@ -1066,6 +1079,19 @@ internal sealed class LayerTreeEditor : UserControl, IPropertyEditorControl
             }
             _typing = false;
             n = Math.Clamp(n, 0, _max);
+            ShowIndex(n);
+            if (n != _current) ValueCommitted?.Invoke(n);
+        }
+
+        /// <summary>番号を1つ増減して反映する（Shift を押している間は10ずつ）。direction は 1 か -1</summary>
+        void StepIndex(int direction)
+        {
+            // 入力中でまだ反映していない番号があれば、そこから増減する
+            int from = _typing && int.TryParse(Normalize(_indexBox.Text), System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out var typed)
+                ? Math.Clamp(typed, 0, _max) : _current;
+            int step = System.Windows.Input.Keyboard.Modifiers.HasFlag(System.Windows.Input.ModifierKeys.Shift) ? 10 : 1;
+            int n = Math.Clamp(from + step * direction, 0, _max);
+            _typing = false;
             ShowIndex(n);
             if (n != _current) ValueCommitted?.Invoke(n);
         }
